@@ -2,6 +2,27 @@
 
 [Chinese](./README.md)
 
+## Available Joints on `dual_arms`
+
+This branch targets the ELF3 dual-arm configuration. Hardware uses **14 actuated joints: 7 in the left arm and 7 in the right arm**. The hardware launch requires a final motor-disable mask of `0x60007FFF`, enabling original motor indices **15–28 (zero-based)**. The waist, legs and head are disabled.
+
+The prefixes `l_` and `r_` refer to the robot's own left and right sides. The indices identify motor-disable mask bits, not raw CAN motor IDs.
+
+| Body part / axis | Left arm joint | Right arm joint | Count |
+| --- | --- | --- | --- |
+| Shoulder Y | `l_shoulder_y_joint` | `r_shoulder_y_joint` | 2 |
+| Shoulder X | `l_shoulder_x_joint` | `r_shoulder_x_joint` | 2 |
+| Shoulder Z | `l_shoulder_z_joint` | `r_shoulder_z_joint` | 2 |
+| Elbow Y | `l_elbow_y_joint` | `r_elbow_y_joint` | 2 |
+| Wrist X | `l_wrist_x_joint` | `r_wrist_x_joint` | 2 |
+| Wrist Y | `l_wrist_y_joint` | `r_wrist_y_joint` | 2 |
+| Wrist Z | `l_wrist_z_joint` | `r_wrist_z_joint` | 2 |
+| Total | 7 left arm joints | 7 right arm joints | **14** |
+
+The dual-arm MuJoCo model has the same 14 actuated joints. The IMU, fixed torso and simulated free base are excluded from this count. Applause, suspended arm playback and joint-range tests use the arm joints.
+
+Joint names follow the full-body protocol; the shared 29/31-joint layouts do not mean that all those joints are enabled on this branch. See the [hardware launch mask](src/bxi_example_py_elf3/bxi_example_py_elf3/framework/mod_api/hardware_launch.py), [arm joint layout](src/bxi_example_py_elf3/bxi_example_py_elf3/policies/joints.py) and [dual-arm operating guide (Chinese)](README.half_demo.zh-CN.md).
+
 ## Overview
 
 This repository provides a controller development framework for BXI robots, including:
@@ -36,8 +57,7 @@ The `src/` directory contains:
 
 ## Description Files (URDF)
 
-1. `elf3_dof29`: Elf3 with 29 DoF.
-2. `elf3_dof31`: Elf3 with 31 DoF, including 2 DoF on the head.
+This branch includes [`elf3_half.urdf`](resources/elf3_half/urdf/elf3_half.urdf), an ELF3 dual-arm model with the **14 actuated joints** listed above and a fixed torso.
 
 For USD or XML formats, see [unofficial models](https://github.com/MelodyAI/TienKung-Lab-bxi/tree/main/legged_lab/assets/elf3_lite).
 

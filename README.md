@@ -2,6 +2,27 @@
 
 [English](./README.en.md)
 
+## `dual_arms` 分支可用关节
+
+本分支用于 ELF3 双臂机型，默认实机可用 **14 个驱动关节：左臂 7 个、右臂 7 个**。实机启动要求最终电机禁用掩码为 `0x60007FFF`，对应启用从 0 开始的原始电机索引 **15–28**；腰部、双腿和头部均禁用。
+
+`l_`、`r_` 分别表示机器人自身的左侧、右侧；上述索引是禁用掩码的位序，并非原始 CAN 电机 ID。
+
+| 部位 / 轴 | 左臂关节名 | 右臂关节名 | 数量 |
+| --- | --- | --- | --- |
+| 肩部 Y | `l_shoulder_y_joint` | `r_shoulder_y_joint` | 2 |
+| 肩部 X | `l_shoulder_x_joint` | `r_shoulder_x_joint` | 2 |
+| 肩部 Z | `l_shoulder_z_joint` | `r_shoulder_z_joint` | 2 |
+| 肘部 Y | `l_elbow_y_joint` | `r_elbow_y_joint` | 2 |
+| 腕部 X | `l_wrist_x_joint` | `r_wrist_x_joint` | 2 |
+| 腕部 Y | `l_wrist_y_joint` | `r_wrist_y_joint` | 2 |
+| 腕部 Z | `l_wrist_z_joint` | `r_wrist_z_joint` | 2 |
+| 合计 | 左臂 7 个 | 右臂 7 个 | **14** |
+
+双臂 MuJoCo 模型也包含这 14 个驱动关节；IMU、固定躯干和仿真自由基座不计入驱动关节数。鼓掌、悬挂摆臂和关节行程测试均使用双臂关节。
+
+关节名称沿用全身协议，通用代码中的 29/31 关节布局不表示本分支启用了全身关节。配置依据见[硬件启动掩码](src/bxi_example_py_elf3/bxi_example_py_elf3/framework/mod_api/hardware_launch.py)、[双臂关节布局](src/bxi_example_py_elf3/bxi_example_py_elf3/policies/joints.py)；启动及手柄操作见[双臂控制说明](README.half_demo.zh-CN.md)。
+
 ## 项目概览
 
 本仓库提供 BXI 机器人控制器开发示例框架，包含：
@@ -36,8 +57,7 @@ ROS2 硬件结构：![ROS2 structure hardware](docs/ROS2_structure_hardware.png)
 
 ## 描述文件（URDF）
 
-1. `elf3_dof29`：Elf3，29 自由度。
-2. `elf3_dof31`：Elf3，31 自由度（头部 2 自由度）。
+本分支提供 [`elf3_half.urdf`](resources/elf3_half/urdf/elf3_half.urdf)：ELF3 双臂模型，包含上述 **14 个可驱动关节**及固定躯干。
 
 USD 或 XML 格式请参考：[unofficial models](https://github.com/MelodyAI/TienKung-Lab-bxi/tree/main/legged_lab/assets/elf3_lite)。
 

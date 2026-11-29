@@ -2,6 +2,23 @@
 
 本程序适用于 ELF3 双臂机型。每侧手臂包含 3 个肩关节、1 个肘关节和 3 个腕关节，共 14 个驱动关节。MuJoCo 仿真与实机共用同一套动作控制程序，支持姿态切换、鼓掌、悬挂摆臂及关节行程测试。
 
+## 可用关节：仅双臂，共 14 个
+
+`dual_arms` 分支的默认实机配置与双臂仿真模型均使用以下 14 个驱动关节，`l_`、`r_` 分别表示机器人自身的左侧、右侧。
+
+| 部位 / 轴 | 左臂关节名 | 右臂关节名 | 数量 |
+| --- | --- | --- | --- |
+| 肩部 Y | `l_shoulder_y_joint` | `r_shoulder_y_joint` | 2 |
+| 肩部 X | `l_shoulder_x_joint` | `r_shoulder_x_joint` | 2 |
+| 肩部 Z | `l_shoulder_z_joint` | `r_shoulder_z_joint` | 2 |
+| 肘部 Y | `l_elbow_y_joint` | `r_elbow_y_joint` | 2 |
+| 腕部 X | `l_wrist_x_joint` | `r_wrist_x_joint` | 2 |
+| 腕部 Y | `l_wrist_y_joint` | `r_wrist_y_joint` | 2 |
+| 腕部 Z | `l_wrist_z_joint` | `r_wrist_z_joint` | 2 |
+| 合计 | 左臂 7 个 | 右臂 7 个 | **14** |
+
+实机最终电机禁用掩码为 `0x60007FFF`，启用从 0 开始的电机索引 15–28；这些索引是禁用掩码的位序，并非原始 CAN 电机 ID。腰部、双腿和头部均禁用。IMU、固定躯干和仿真自由基座不计入驱动关节数。共享的全身 29/31 关节命名表用于协议映射，不代表这些关节均可用。
+
 双臂 URDF 位于 `resources/elf3_half/urdf/elf3_half.urdf`。同目录的 `meshes/` 保存躯干和双臂的 15 个原始外形网格，以及两个腕部专用碰撞网格。
 
 ## 部署
