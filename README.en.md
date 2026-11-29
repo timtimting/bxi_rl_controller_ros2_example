@@ -2,6 +2,26 @@
 
 [Chinese](./README.md)
 
+## Available Joints on This Branch (test_half)
+
+The default hardware control scope of `test_half` is **19 joints: 3 waist joints, 1 hip-y joint on each side, and 7 joints on each arm**. The hardware demo requires a final motor-disable mask of `0x60007DF0`. The joint names are listed below; `l_` and `r_` refer to the robot's own left and right sides.
+
+| Body part | Joint count | Left or central joint names | Right joint names |
+| --- | --- | --- | --- |
+| Waist y / x / z | 3 | `waist_y_joint`, `waist_x_joint`, `waist_z_joint` | — |
+| Hip y | 2 | `l_hip_y_joint` | `r_hip_y_joint` |
+| Shoulder y | 2 | `l_shoulder_y_joint` | `r_shoulder_y_joint` |
+| Shoulder x | 2 | `l_shoulder_x_joint` | `r_shoulder_x_joint` |
+| Shoulder z | 2 | `l_shoulder_z_joint` | `r_shoulder_z_joint` |
+| Elbow y | 2 | `l_elbow_y_joint` | `r_elbow_y_joint` |
+| Wrist x | 2 | `l_wrist_x_joint` | `r_wrist_x_joint` |
+| Wrist y | 2 | `l_wrist_y_joint` | `r_wrist_y_joint` |
+| Wrist z | 2 | `l_wrist_z_joint` | `r_wrist_z_joint` |
+
+The other 10 leg joints (hip x/z, knee y and ankle y/x on both sides) and both head joints are disabled in the hardware demo. The 19 joints occupy zero-based indices `0, 1, 2, 3, 9, 15–28` in the original joint order. These indices identify mask bits, not raw CAN motor IDs. The half-body range test covers all 19 joints. Applause moves the 14 arm joints while holding the waist and hip-y joints in position.
+
+The half-body simulation model used by `example_demo.launch.py` also retains `head_z_joint` and `head_y_joint`, for a total of **21 actuated joints**. The hardware control scope remains 19 joints. See [policies/joints.py](src/bxi_example_py_elf3/bxi_example_py_elf3/policies/joints.py) for the joint definitions, [hardware_launch.py](src/bxi_example_py_elf3/bxi_example_py_elf3/framework/mod_api/hardware_launch.py) for the mask, and the [Chinese half-body guide](README.half_demo.zh-CN.md) for operating instructions.
+
 ## Overview
 
 This repository provides a controller development framework for BXI robots, including:

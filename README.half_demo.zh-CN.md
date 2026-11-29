@@ -8,6 +8,24 @@
 - `example_demo.launch.py` 加载 `elf3_half.xml`。仿真保留并控制头部 2 个关节，共 21 个驱动关节；双腿的网格、碰撞体和髋以下结构已移除。双侧髋 `y` 关节及其惯量保留为不可见驱动体，以兼容 19 关节控制接口。
 - 跑步和行程测试只向上述 19 个关节下发命令；行程测试实际扫程仅涉及双臂、左右髋 `y` 与腰部，不包含其余腿关节。仿真头部使用控制器的默认零位目标。原完整模型 `elf3.xml` 仍供独立的全自由度仿真入口使用。
 
+### 实机可用关节清单（共 19 个）
+
+`l_`、`r_` 分别表示机器人自身的左侧、右侧。以下名单按实机掩码 `0x60007DF0` 与控制器关节配置核对。
+
+| 部位 | 关节数 | 左侧或中部关节名 | 右侧关节名 |
+| --- | --- | --- | --- |
+| 腰部 y / x / z | 3 | `waist_y_joint`、`waist_x_joint`、`waist_z_joint` | — |
+| 髋部 y | 2 | `l_hip_y_joint` | `r_hip_y_joint` |
+| 肩部 y | 2 | `l_shoulder_y_joint` | `r_shoulder_y_joint` |
+| 肩部 x | 2 | `l_shoulder_x_joint` | `r_shoulder_x_joint` |
+| 肩部 z | 2 | `l_shoulder_z_joint` | `r_shoulder_z_joint` |
+| 肘部 y | 2 | `l_elbow_y_joint` | `r_elbow_y_joint` |
+| 腕部 x | 2 | `l_wrist_x_joint` | `r_wrist_x_joint` |
+| 腕部 y | 2 | `l_wrist_y_joint` | `r_wrist_y_joint` |
+| 腕部 z | 2 | `l_wrist_z_joint` | `r_wrist_z_joint` |
+
+共计腰部 3 个、髋部 2 个、双臂 14 个。原关节顺序的 0 基索引为 `0、1、2、3、9、15–28`，对应电机禁用掩码位序，不代表原始 CAN 电机 ID。实机禁用双侧髋 x/z、膝 y、踝 y/x，以及 `head_z_joint`、`head_y_joint`。半身仿真额外保留的 2 个头部关节不计入实机可用数量；鼓掌动作只改变双臂 14 个关节，腰部和髋 y 保持姿态。
+
 ## 构建
 
 在仓库根目录执行：

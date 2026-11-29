@@ -4,6 +4,26 @@
 
 [ELF3 半身演示操作说明](./README.half_demo.zh-CN.md)
 
+## 本分支可用关节（test_half）
+
+`test_half` 的默认实机控制范围为 **19 个关节：腰部 3 个、左右髋 y 各 1 个、左右手臂各 7 个**。硬件演示要求最终电机禁用掩码为 `0x60007DF0`，具体关节如下；`l_`、`r_` 分别表示机器人自身的左侧、右侧。
+
+| 部位 | 关节数 | 左侧或中部关节名 | 右侧关节名 |
+| --- | --- | --- | --- |
+| 腰部 y / x / z | 3 | `waist_y_joint`、`waist_x_joint`、`waist_z_joint` | — |
+| 髋部 y | 2 | `l_hip_y_joint` | `r_hip_y_joint` |
+| 肩部 y | 2 | `l_shoulder_y_joint` | `r_shoulder_y_joint` |
+| 肩部 x | 2 | `l_shoulder_x_joint` | `r_shoulder_x_joint` |
+| 肩部 z | 2 | `l_shoulder_z_joint` | `r_shoulder_z_joint` |
+| 肘部 y | 2 | `l_elbow_y_joint` | `r_elbow_y_joint` |
+| 腕部 x | 2 | `l_wrist_x_joint` | `r_wrist_x_joint` |
+| 腕部 y | 2 | `l_wrist_y_joint` | `r_wrist_y_joint` |
+| 腕部 z | 2 | `l_wrist_z_joint` | `r_wrist_z_joint` |
+
+其余腿部 10 个关节（双侧髋 x/z、膝 y、踝 y/x）和头部 2 个关节在实机演示中禁用。19 个关节对应原关节顺序的 0 基索引 `0、1、2、3、9、15–28`，这些是禁用掩码的位序，并非原始 CAN 电机 ID。半身行程测试覆盖上述 19 个关节；鼓掌动作只改变双臂 14 个关节，腰部和髋 y 保持姿态。
+
+`example_demo.launch.py` 使用的半身仿真模型另保留 `head_z_joint`、`head_y_joint`，因此模型共有 **21 个驱动关节**；这不改变实机 19 关节的控制范围。关节定义见 [policies/joints.py](src/bxi_example_py_elf3/bxi_example_py_elf3/policies/joints.py)，掩码定义见 [hardware_launch.py](src/bxi_example_py_elf3/bxi_example_py_elf3/framework/mod_api/hardware_launch.py)，操作流程见[半身演示说明](README.half_demo.zh-CN.md)。
+
 ## 项目概览
 
 本仓库提供 BXI 机器人控制器开发示例框架，包含：
