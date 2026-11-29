@@ -9,8 +9,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from bxi_example_py_elf3.policies.joints import (
-    ELF3_ISAAC_PARAMETERS,
-    ELF3_POLICY_JOINTS,
+    ELF3_ARM_PARAMETERS,
+    ELF3_ARM_JOINTS,
 )
 from bxi_example_py_elf3.framework.mod_api import ResourceHandle
 from bxi_example_py_elf3.framework.mod_api import RobotControlState
@@ -23,16 +23,6 @@ from bxi_example_py_elf3.framework.mod_api.transition import (
 
 if TYPE_CHECKING:
     from bxi_example_py_elf3.framework.mod_api import RobotControlContext
-
-
-APPLAUSE_ARM_JOINTS = ELF3_POLICY_JOINTS.names[-14:]
-HALF_LOWER_HOLD_JOINTS = (
-    "waist_y_joint",
-    "waist_x_joint",
-    "waist_z_joint",
-    "l_hip_y_joint",
-    "r_hip_y_joint",
-)
 
 
 @dataclass(frozen=True)
@@ -66,28 +56,15 @@ class ApplauseState(RobotControlState, EntryFrameProvider, RunningFrameProvider)
         self._clip = clip
         self.frame = 0.0
         self.playing = True
-        layout = ELF3_ISAAC_PARAMETERS.layout
-        self._arm_output_indices = np.fromiter(
-            (layout.index(name) for name in APPLAUSE_ARM_JOINTS),
-            dtype=np.intp,
-            count=len(APPLAUSE_ARM_JOINTS),
-        )
-        self._lower_output_indices = np.fromiter(
-            (layout.index(name) for name in HALF_LOWER_HOLD_JOINTS),
-            dtype=np.intp,
-            count=len(HALF_LOWER_HOLD_JOINTS),
-        )
-        self._target_position = ELF3_ISAAC_PARAMETERS.default_position.copy()
 
     @property
     def clip(self) -> PlaybackClip:
         return self._clip.get()
 
     def is_available(self, ctx: RobotControlContext) -> bool:
-        robot_names = set(ctx.robot_layout.names)
-        if not set(HALF_LOWER_HOLD_JOINTS).issubset(robot_names):
+        if ELF3_ARM_JOINTS.missing_from(ctx.robot_layout):
             return False
-        indices = [ctx.robot_layout.index(name) for name in HALF_LOWER_HOLD_JOINTS]
+        indices = [ctx.robot_layout.index(name) for name in ELF3_ARM_JOINTS.names]
         return bool(np.isfinite(ctx.robot_joints.position[indices]).all())
 
     def on_prepare(
@@ -96,14 +73,7 @@ class ApplauseState(RobotControlState, EntryFrameProvider, RunningFrameProvider)
         self.frame = 0.0
         self.playing = True
         if not self.is_available(ctx):
-            raise ValueError("cannot enter applause without finite half-body feedback")
-        lower_robot_indices = np.fromiter(
-            (ctx.robot_layout.index(name) for name in HALF_LOWER_HOLD_JOINTS),
-            dtype=np.intp,
-            count=len(HALF_LOWER_HOLD_JOINTS),
-        )
-        lower_position = ctx.robot_joints.position[lower_robot_indices]
-        self._target_position[self._lower_output_indices] = lower_position
+            raise ValueError("cannot enter applause without finite arm feedback")
 
     def on_enter(self, ctx: RobotControlContext) -> None:
         self.frame = 0.0
@@ -113,11 +83,10 @@ class ApplauseState(RobotControlState, EntryFrameProvider, RunningFrameProvider)
         return self._frame(ctx, 0)
 
     def _frame(self, ctx: RobotControlContext, index: int) -> MotorFrame:
-        self._target_position[self._arm_output_indices] = self.clip.positions[index]
-        parameters = ELF3_ISAAC_PARAMETERS
+        parameters = ELF3_ARM_PARAMETERS
         return self._motor_frame(
             ctx,
-            self._target_position,
+            self.clip.positions[index],
             parameters.kp,
             parameters.kd,
             layout=parameters.layout,

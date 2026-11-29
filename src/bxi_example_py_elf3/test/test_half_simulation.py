@@ -1,5 +1,5 @@
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 import time
 from types import SimpleNamespace
 from xml.etree import ElementTree
@@ -17,14 +17,19 @@ XML_PATH = (
     Path(__file__).resolve().parents[1]
     / "data/mujoco_simulation/elf3_half.xml"
 )
-EXPECTED_JOINTS = tuple(
+HARDWARE_JOINTS = tuple(
     name
     for index, name in enumerate(ELF3_POLICY_JOINTS.names)
     if not DEFAULT_EXTRA_MOTOR_DISABLE_MASK & (1 << index)
-) + ("head_z_joint", "head_y_joint")
+)
+EXPECTED_JOINTS = tuple(
+    f"{side}_{axis}_joint"
+    for side in ("l", "r")
+    for axis in ("shoulder_y", "shoulder_x", "shoulder_z", "elbow_y", "wrist_x", "wrist_y", "wrist_z")
+)
 
 
-def test_half_model_has_only_connected_leg_joints_and_keeps_head():
+def test_half_model_has_only_torso_and_arms():
     root = ElementTree.parse(XML_PATH).getroot()
     assert root.get("model") == "elf3"
     joints = tuple(
@@ -34,18 +39,11 @@ def test_half_model_has_only_connected_leg_joints_and_keeps_head():
     )
     motors = tuple(motor.get("name") for motor in root.findall(".//actuator/motor"))
     assert joints == motors == EXPECTED_JOINTS
-    assert len(joints) == 21
-
-    for side in ("l", "r"):
-        hip = root.find(f".//body[@name='{side}_hip_y_link']")
-        assert hip is not None
-        assert hip.find("inertial") is not None
-        assert hip.find("joint") is not None
-        assert hip.find(".//geom") is None
-        for link in ("hip_x", "hip_z", "knee_y", "ankle_y", "ankle_x"):
-            assert root.find(f".//body[@name='{side}_{link}_link']") is None
-        for link in ("hip_y", "hip_x", "hip_z", "knee_y", "ankle_y", "ankle_x"):
-            assert root.find(f".//asset/mesh[@name='{side}_{link}_link']") is None
+    bodies = {body.get("name") for body in root.findall(".//worldbody//body")}
+    assert bodies == {"torso_link"} | {name.replace("_joint", "_link") for name in joints}
+    assert root.find(".//site[@name='imu_in_torso']") is not None
+    assert root.find(".//weld[@body1='torso_link']") is not None
+    assert not any(elem.get("file").startswith("sensors/") for elem in root.iter("include"))
 
 
 def test_half_model_compiles_with_mujoco():
@@ -59,7 +57,7 @@ def test_half_model_compiles_with_mujoco():
     ) == EXPECTED_JOINTS
 
 
-def test_head_motor_commands_are_simulation_only(monkeypatch):
+def test_motor_commands_match_each_platform(monkeypatch):
     pytest.importorskip("rclpy")
     pytest.importorskip("communication.msg")
     from builtin_interfaces.msg import Time
@@ -73,7 +71,7 @@ def test_head_motor_commands_are_simulation_only(monkeypatch):
     assert ElementTree.parse(XML_PATH).getroot().get("model") == bxi_example_demo.robot_name
 
     names = ELF3_POLICY_JOINTS.names + ("head_z_joint", "head_y_joint")
-    positions = np.zeros(len(names), dtype=np.float32)
+    positions = np.linspace(-0.01, 0.01, len(names), dtype=np.float32)
     frame = SimpleNamespace(
         layout=JointLayout.create(names),
         qpos=positions,
@@ -84,6 +82,8 @@ def test_head_motor_commands_are_simulation_only(monkeypatch):
     )
     messages = []
     platform = SimpleNamespace(
+        _shutting_down=Event(),
+        context=SimpleNamespace(ok=lambda: True),
         topic_prefix="simulation/",
         runtime=SimpleNamespace(
             framework=SimpleNamespace(
@@ -103,17 +103,32 @@ def test_head_motor_commands_are_simulation_only(monkeypatch):
     bxi_example_demo.BxiExample.publish_motor_frame(platform, frame)
     assert tuple(messages[-1].actuators_name) == EXPECTED_JOINTS
 
+    for field in ("pos", "vel", "torque", "kp", "kd"):
+        np.testing.assert_array_equal(
+            getattr(messages[-1], field), positions[[names.index(name) for name in EXPECTED_JOINTS]]
+        )
+
+    assert HARDWARE_JOINTS == EXPECTED_JOINTS
+    positions[:] = np.linspace(0.001, 0.031, len(names), dtype=np.float32)
     platform.topic_prefix = "hardware/"
     from bxi_example_py_elf3.motor_safety import HardwareMotorGuard
 
     platform._motor_guard = HardwareMotorGuard()
     platform._motor_guard.verify_mask(DEFAULT_EXTRA_MOTOR_DISABLE_MASK)
     platform._motor_guard.observe_feedback(
-        EXPECTED_JOINTS[:-2],
-        [0.0] * 19,
-        [0.0] * 19,
-        [0.0] * 19,
+        HARDWARE_JOINTS,
+        [0.0] * len(EXPECTED_JOINTS),
+        [0.0] * len(EXPECTED_JOINTS),
+        [0.0] * len(EXPECTED_JOINTS),
         now=time.monotonic(),
     )
+    def publish_checked(msg):
+        assert platform.lock_in.locked()
+        messages.append(msg)
+
+    platform.act_pub.publish = publish_checked
     bxi_example_demo.BxiExample.publish_motor_frame(platform, frame)
-    assert tuple(messages[-1].actuators_name) == EXPECTED_JOINTS[:-2]
+    assert len(messages) == 2
+    assert tuple(messages[-1].actuators_name) == EXPECTED_JOINTS
+    for field in ("pos", "vel", "torque", "kp", "kd"):
+        np.testing.assert_array_equal(getattr(messages[-1], field), positions[15:29])

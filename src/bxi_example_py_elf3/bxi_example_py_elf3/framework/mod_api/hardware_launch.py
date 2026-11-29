@@ -9,8 +9,9 @@ DEFAULT_HARDWARE_CONFIG = {
     "hardware_config/motor_disable": 0x60000000,
 }
 HEAD_MOTOR_DISABLE_MASK = 0x60000000
-DEFAULT_EXTRA_MOTOR_DISABLE_MASK = 0x7FFFFFFF & ~0x1FFF820F
-HALF_DEMO_REQUIRED_MOTOR_DISABLE_MASK = 0x60007DF0
+# Bits 0–14 are waist/legs, 15–28 are arms, and 29–30 are head.
+HALF_DEMO_REQUIRED_MOTOR_DISABLE_MASK = HEAD_MOTOR_DISABLE_MASK | 0x7FFF
+DEFAULT_EXTRA_MOTOR_DISABLE_MASK = HALF_DEMO_REQUIRED_MOTOR_DISABLE_MASK
 
 
 def declare_hardware_launch_arguments() -> list[Any]:
@@ -74,6 +75,9 @@ def hardware_node_from_context(
             "half-body hardware motor_disable must be "
             f"0x{required_motor_disable:08X}, got 0x{actual_motor_disable:08X}"
         )
+    if required_motor_disable == HALF_DEMO_REQUIRED_MOTOR_DISABLE_MASK:
+        # The arm-only machine has no parallel waist or ankle mechanisms.
+        hardware_config["hardware_config/parallel_joint_"] = False
     package_name = "hardware_elf3"
     package_prefix = get_package_prefix(package_name)
     executable_path = os.path.join(package_prefix, "lib", package_name, package_name)

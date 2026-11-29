@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bxi_example_py_elf3.policies.joints import ELF3_ISAAC_PARAMETERS
+from bxi_example_py_elf3.policies.joints import ELF3_ARM_PARAMETERS
 from bxi_example_py_elf3.framework.mod_api import RobotControlState
 from bxi_example_py_elf3.framework.mod_api.transition import (
     EntryFrameProvider,
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 class PdBrakeState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     def _frame(self, ctx: RobotControlContext) -> MotorFrame:
-        parameters = ELF3_ISAAC_PARAMETERS
+        parameters = ELF3_ARM_PARAMETERS
         return self._motor_frame(
             ctx,
             parameters.default_position,

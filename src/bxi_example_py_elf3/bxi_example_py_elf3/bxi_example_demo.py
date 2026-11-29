@@ -8,7 +8,7 @@ _CPU_AFFINITY_PLAN = bootstrap_process_scheduling()
 import rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.qos import QoSProfile, qos_profile_sensor_data
 import communication.msg as bxiMsg
 import communication.srv as bxiSrv
@@ -20,97 +20,55 @@ from threading import Event, Lock
 import numpy as np
 
 import time
+import json
 import math
 import os
-import json
+from contextlib import nullcontext
+from functools import lru_cache
 from collections import deque
 from pathlib import Path
 from std_msgs.msg import String
-from geometry_msgs.msg import Pose
-from sensor_msgs.msg import JointState
 from ament_index_python.packages import get_package_share_directory
 
 from bxi_example_py_elf3.framework.runtime.state_machine import load_state_machine_config
 from bxi_example_py_elf3.framework.joints import (
-    JointCommandDefaults,
-    JointDefault,
-    JointLayout,
     JointStateBuffer,
     NamedJointCommandOverride,
 )
 from bxi_example_py_elf3.framework.mod_api import MotorFrame
-from bxi_example_py_elf3.framework.mod_api.hardware_launch import (
-    DEFAULT_EXTRA_MOTOR_DISABLE_MASK,
-)
+from bxi_example_py_elf3.framework.platform.status import CachedGraphStatusEncoder
+from bxi_example_py_elf3.policies.joints import ELF3_ARM_JOINTS
 from bxi_example_py_elf3.imu_freshness import ImuStampObserver
 from bxi_example_py_elf3.motor_safety import (
+    EXPECTED_MOTOR_DISABLE_MASK,
     HardwareMotorGuard,
     MotorSafetyFault,
 )
+from bxi_example_py_elf3.imu_diagnostics import ImuReceiveDiagnostics
 from bxi_example_py_elf3.framework.platform import (
     NamedJointStateSource,
     RobotControlRuntime,
     RobotObservation,
 )
 
-robot_name = "elf3"
-
-ELF3_RESET_JOINTS = JointLayout(
-    (
-        "waist_y_joint",
-        "waist_x_joint",
-        "waist_z_joint",
-        "l_hip_y_joint",
-        "l_hip_x_joint",
-        "l_hip_z_joint",
-        "l_knee_y_joint",
-        "l_ankle_y_joint",
-        "l_ankle_x_joint",
-        "r_hip_y_joint",
-        "r_hip_x_joint",
-        "r_hip_z_joint",
-        "r_knee_y_joint",
-        "r_ankle_y_joint",
-        "r_ankle_x_joint",
-        "l_shoulder_y_joint",
-        "l_shoulder_x_joint",
-        "l_shoulder_z_joint",
-        "l_elbow_y_joint",
-        "l_wrist_x_joint",
-        "l_wrist_y_joint",
-        "l_wrist_z_joint",
-        "r_shoulder_y_joint",
-        "r_shoulder_x_joint",
-        "r_shoulder_z_joint",
-        "r_elbow_y_joint",
-        "r_wrist_x_joint",
-        "r_wrist_y_joint",
-        "r_wrist_z_joint",
-        "head_z_joint",
-        "head_y_joint",
-    ),
-    label="ELF3 simulation reset",
+from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ROBOT_NAME as robot_name
+from bxi_example_py_elf3.elf3.ros_messages import (
+    motor_command, robot_reset_request, simulation_reset_request,
 )
 
-dof_num = ELF3_RESET_JOINTS.dof_num
-joint_name = ELF3_RESET_JOINTS.names
-CONNECTED_JOINTS = frozenset(
-    name
-    for index, name in enumerate(joint_name)
-    if not DEFAULT_EXTRA_MOTOR_DISABLE_MASK & (1 << index)
-)
-SIMULATION_JOINTS = CONNECTED_JOINTS | {"head_z_joint", "head_y_joint"}
+ARM_JOINT_NAMES = frozenset(ELF3_ARM_JOINTS.names)
 
-# The current ELF3 state message contains two head joints that the original
-# 29-joint policies do not command. A future 31-joint policy overrides these
-# values naturally because defaults are only applied to omitted joints. Name
-# lookup is compiled once; the control-cycle path performs no dictionary lookup.
-ELF3_COMMAND_DEFAULTS = JointCommandDefaults(
-    {
-        "head_y_joint": JointDefault(position=0.0, kp=16.747, kd=1.066),
-        "head_z_joint": JointDefault(position=0.0, kp=16.747, kd=1.066),
-    }
-)
+
+@lru_cache(maxsize=8)
+def _command_selection(layout):
+    names = tuple(name for name in layout.names if name in ARM_JOINT_NAMES)
+    if names == layout.names:
+        return layout, None
+    if not names:
+        return None, None
+    indices = np.asarray([layout.index(name) for name in names], dtype=np.intp)
+    indices.flags.writeable = False
+    return layout.select(names), indices
 
 
 class BxiExample(Node):
@@ -118,6 +76,9 @@ class BxiExample(Node):
         super().__init__("bxi_example_py")
 
         self._shutting_down = Event()
+        # Context shutdown callbacks must never join workers or log.
+        self.context.on_shutdown(self._begin_shutdown)
+        self._imu_diagnostics = ImuReceiveDiagnostics()
 
         # 加载运行参数
         self.load_files()
@@ -141,14 +102,11 @@ class BxiExample(Node):
         self.init_pub_sub()
 
         # 机器人状态变量(robot states)
-        self.omega = np.zeros(3, dtype=np.double)
-        self.linear_acceleration = np.zeros(3, dtype=np.double)
-        self.quat_xyzw = np.zeros(4, dtype=np.double)
-        self.quat_wxyz = np.zeros(4, dtype=np.double)
+        # Immutable callback sample, ordered as orientation (xyzw), gyro, acceleration.
+        self._imu_sample = ((0.0,) * 4, (0.0,) * 3, (0.0,) * 3)
         self._imu_received = False
         self._imu_last_received_at = None
         self._imu_protection_latched = False
-        self._imu_first_received_logged = False
         self._imu_invalid_frame_count = 0
         self._next_imu_invalid_warning = 0.0
         self._imu_stamp_observer = ImuStampObserver()
@@ -159,7 +117,10 @@ class BxiExample(Node):
         self._next_imu_startup_warning = 0.0
         self.raw_cmd_vel = np.zeros(3, dtype=np.float32)
         self.pending_remote_events = deque()
-        self._joint_source = NamedJointStateSource(dtype=np.float64)
+        self._joint_source = NamedJointStateSource(
+            ELF3_ARM_JOINTS,
+            dtype=np.float64,
+        )
         self._joint_received = False
         self._bad_joint_state_warned = False
         self._joint_snapshot: JointStateBuffer | None = None
@@ -182,7 +143,12 @@ class BxiExample(Node):
             cpu_affinity_plan=cpu_affinity_plan,
             fatal_callback=self._on_control_fatal,
         )
+        self._state_machine_info_encoder = CachedGraphStatusEncoder()
         self.state_machine_info_timer = None
+        self.imu_diagnostics_timer = self.create_timer(
+            30.0, self._report_imu_diagnostics,
+            callback_group=self.status_callback_group,
+        )
         if self.state_machine_info_hz > 0.0:
             self.state_machine_info_timer = self.create_timer(
                 1.0 / self.state_machine_info_hz,
@@ -207,6 +173,10 @@ class BxiExample(Node):
         )
         state_machine_config_path = self.get_parameter("/state_machine_config").value
         self.state_machine_config = load_state_machine_config(state_machine_config_path)
+        if self.topic_prefix.startswith("simulation/"):
+            self.state_machine_config.setdefault("control_runtime", {}).update(
+                self.state_machine_config.get("simulation_control_runtime", {})
+            )
 
         self.declare_parameter("/state_machine_info_topic", "")
         self.state_machine_info_topic = (
@@ -225,7 +195,7 @@ class BxiExample(Node):
         self.imu_startup_timeout_sec = float(
             self.get_parameter("/imu_startup_timeout_sec").value
         )
-        self.declare_parameter("/imu_runtime_timeout_sec", 0.1)
+        self.declare_parameter("/imu_runtime_timeout_sec", 1.0)
         self.imu_runtime_timeout_sec = float(
             self.get_parameter("/imu_runtime_timeout_sec").value
         )
@@ -241,12 +211,18 @@ class BxiExample(Node):
         self.motor_override_release_blend_sec = 0.2
         self.motor_override_allow_in_zero_torque = False
 
-    def _on_control_fatal(self, _message: str):
+    def _begin_shutdown(self):
         self._shutting_down.set()
+        runtime = getattr(self, "runtime", None)
+        if runtime is not None:
+            runtime.request_stop()
+
+    def _on_control_fatal(self, _message: str):
+        self._begin_shutdown()
         rclpy.try_shutdown()
 
     def destroy_node(self):
-        self._shutting_down.set()
+        self._begin_shutdown()
         runtime = getattr(self, "runtime", None)
         if runtime is not None:
             try:
@@ -261,6 +237,8 @@ class BxiExample(Node):
     def init_pub_sub(self):
         # 订阅和发布主题
         self.io_callback_group = MutuallyExclusiveCallbackGroup()
+        # Keep remote messages ordered, independently of sensor callbacks.
+        self.remote_callback_group = MutuallyExclusiveCallbackGroup()
         self.status_callback_group = MutuallyExclusiveCallbackGroup()
         qos = QoSProfile(
             depth=1,
@@ -278,47 +256,49 @@ class BxiExample(Node):
             String, state_machine_info_topic, 10
         )
 
-        self.odom_sub = self.create_subscription(
-            nav_msgs.msg.Odometry,
-            self.topic_prefix + "odom",
-            self.odom_callback,
-            qos,
-            callback_group=self.io_callback_group,
-        )
+        # The arm simulator needs only actuator feedback and its torso IMU.
+        if not self.topic_prefix.startswith("simulation/"):
+            self.odom_sub = self.create_subscription(
+                nav_msgs.msg.Odometry,
+                self.topic_prefix + "odom",
+                self._imu_diagnostics.wrap("odom", self.odom_callback),
+                qos,
+                callback_group=self.io_callback_group,
+            )
+            self.touch_sub = self.create_subscription(
+                bxiMsg.TouchSensor,
+                self.topic_prefix + "touch_sensor",
+                self._imu_diagnostics.wrap("touch", self.touch_callback),
+                qos,
+                callback_group=self.io_callback_group,
+            )
         self.actuator_sub = self.create_subscription(
             bxiMsg.ActuatorStates,
             self.topic_prefix + "actuator_states",
-            self.actuator_callback,
+            self._imu_diagnostics.wrap("joints", self.actuator_callback),
             qos,
             callback_group=self.io_callback_group,
         )
         self.imu_sub = self.create_subscription(
             sensor_msgs.msg.Imu,
             self.topic_prefix + "imu_data",
-            self.imu_callback,
-            qos,
-            callback_group=self.io_callback_group,
-        )
-        self.touch_sub = self.create_subscription(
-            bxiMsg.TouchSensor,
-            self.topic_prefix + "touch_sensor",
-            self.touch_callback,
+            self._imu_diagnostics.wrap("imu", self.imu_callback),
             qos,
             callback_group=self.io_callback_group,
         )
         self.joy_sub = self.create_subscription(
             bxiMsg.MotionCommands,
             "motion_commands",
-            self.joy_callback,
+            self._imu_diagnostics.wrap("remote", self.joy_callback),
             qos,
-            callback_group=self.io_callback_group,
+            callback_group=self.remote_callback_group,
         )
         self.motor_override_sub = self.create_subscription(
             bxiMsg.ActuatorCmds,
             self.motor_override_topic,
-            self.motor_override_callback,
+            self._imu_diagnostics.wrap("override", self.motor_override_callback),
             qos,
-            callback_group=self.io_callback_group,
+            callback_group=self.remote_callback_group,
         )
 
         self.rest_srv = self.create_client(
@@ -359,6 +339,8 @@ class BxiExample(Node):
 
     def startup_step(self, now: float) -> bool:
         """Perform the ELF3-specific two-stage reset before control starts."""
+        if self._shutting_down.is_set() or not self.context.ok():
+            return False
         if self.imu_required and not self._imu_received:
             if self._imu_startup_started_at is None:
                 self._imu_startup_started_at = now
@@ -394,7 +376,7 @@ class BxiExample(Node):
                         f"hardware motor startup blocked: {fault}"
                         if fault else
                         "waiting for verified motor_disable and three complete "
-                        "19-joint feedback frames before reset"
+                        f"{len(self._motor_guard.names)}-joint feedback frames before reset"
                     )
                     self._next_motor_startup_warning = now + 2.0
                 return False
@@ -439,8 +421,8 @@ class BxiExample(Node):
                 self._motor_mask_last_verified_at = now
                 if not self._motor_mask_logged:
                     self.get_logger().info(
-                        "verified hardware motor_disable=0x60007DF0; "
-                        "checking 19 named joints in feedback and commands"
+                        f"verified hardware motor_disable=0x{EXPECTED_MOTOR_DISABLE_MASK:08X}; "
+                        f"checking {len(guard.names)} named joints in feedback and commands"
                     )
                     self._motor_mask_logged = True
         if (
@@ -486,10 +468,7 @@ class BxiExample(Node):
                 latest_joints.velocity,
                 timestamp_ns=latest_joints.timestamp_ns,
             )
-            np.copyto(self._quat_xyzw_snapshot, self.quat_xyzw)
-            np.copyto(self._quat_wxyz_snapshot, self.quat_wxyz)
-            np.copyto(self._omega_snapshot, self.omega)
-            np.copyto(self._linear_acceleration_snapshot, self.linear_acceleration)
+            quat, gyro, acceleration = self._imu_sample
             np.copyto(self._cmd_snapshot, self.raw_cmd_vel)
             events = (
                 ()
@@ -497,6 +476,10 @@ class BxiExample(Node):
                 else tuple(self.pending_remote_events)
             )
             self.pending_remote_events.clear()
+        self._quat_xyzw_snapshot[:] = quat
+        self._quat_wxyz_snapshot[:] = quat[3], quat[0], quat[1], quat[2]
+        self._omega_snapshot[:] = gyro
+        self._linear_acceleration_snapshot[:] = acceleration
         assert self._observation is not None
         return self._observation, events
 
@@ -514,6 +497,8 @@ class BxiExample(Node):
         self._latch_motor_fault(reason)
 
     def _check_imu_runtime_safety(self):
+        if self._shutting_down.is_set() or not self.context.ok():
+            return
         if not self.imu_required:
             return
         now = time.monotonic()
@@ -525,12 +510,20 @@ class BxiExample(Node):
         if not self._imu_protection_latched and (
             now - last_received_at >= self.imu_runtime_timeout_sec
         ):
+            if self._shutting_down.is_set() or not self.context.ok():
+                return
             self._imu_protection_latched = True
+            diagnosis = json.dumps(self._imu_diagnostics.snapshot(), separators=(",", ":"))
             self.get_logger().error(
                 f"IMU data timeout: no frame for {now - last_received_at:.3f}s; "
-                "entering locked IMU protection state"
+                "entering locked IMU protection state; "
+                f"imu_receive_diag={diagnosis}"
             )
-        if not self._imu_protection_latched:
+        if (
+            not self._imu_protection_latched
+            or self._shutting_down.is_set()
+            or not self.context.ok()
+        ):
             return
         protection_state = "com.bxi.basic_actions/imu_protection"
         if self.runtime.current_state_name != protection_state:
@@ -573,6 +566,8 @@ class BxiExample(Node):
 
     def publish_motor_frame(self, frame: MotorFrame):
         """Convert a framework motor frame into the ELF3 ROS command message."""
+        if self._shutting_down.is_set() or not self.context.ok():
+            return
         if self._motor_guard is not None and self._motor_guard.fault is not None:
             self._publish_safe_motor_frame()
             return
@@ -593,46 +588,32 @@ class BxiExample(Node):
             self._latch_motor_fault(f"invalid motor override: {exc}")
             return
 
-        command_joint_names = (
-            SIMULATION_JOINTS
-            if self.topic_prefix.startswith("simulation/")
-            else CONNECTED_JOINTS
-        )
-        command_indices = [
-            index
-            for index, name in enumerate(frame.layout.names)
-            if name in command_joint_names
-        ]
-        if self._motor_guard is not None:
-            with self.lock_in:
-                try:
-                    self._motor_guard.check_command(
-                        [frame.layout.names[index] for index in command_indices],
-                        frame.qpos[command_indices],
-                        frame.vel[command_indices],
-                        frame.torque[command_indices],
-                        frame.kp[command_indices],
-                        frame.kd[command_indices],
-                        now=now,
+        layout, selection = _command_selection(frame.layout)
+        if layout is None:
+            if self._motor_guard is not None:
+                self._latch_motor_fault("no connected motors in command frame")
+            return
+        if selection is not None:
+            frame = MotorFrame(
+                layout, frame.qpos[selection], frame.kp[selection], frame.kd[selection],
+                vel=frame.vel[selection], torque=frame.torque[selection],
+            )
+        guard = self._motor_guard
+        try:
+            # A feedback callback may latch a fault on another thread. Order the
+            # hardware publish with that latch so the last command is the safe one.
+            with self.lock_in if guard is not None else nullcontext():
+                if guard is not None:
+                    guard.check_command(
+                        frame.layout.names, frame.qpos, frame.vel, frame.torque, frame.kp, frame.kd,
+                        now=time.monotonic(),
                         track_position=state_name != "com.bxi.basic_actions/zero_torque",
                     )
-                except MotorSafetyFault as exc:
-                    fault = str(exc)
-                else:
-                    fault = None
-            if fault is not None:
-                self._latch_motor_fault(fault)
-                return
-        msg = bxiMsg.ActuatorCmds()
-        msg.header.frame_id = robot_name
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.actuators_name = [frame.layout.names[index] for index in command_indices]
-        msg.pos = frame.qpos[command_indices].tolist()
-        msg.vel = frame.vel[command_indices].tolist()
-        msg.torque = frame.torque[command_indices].tolist()
-        msg.kp = frame.kp[command_indices].tolist()
-        msg.kd = frame.kd[command_indices].tolist()
-        self.act_pub.publish(msg)
+                msg = motor_command(frame, self.get_clock().now().to_msg())
+                if not self._shutting_down.is_set() and self.context.ok():
+                    self.act_pub.publish(msg)
+        except MotorSafetyFault as exc:
+            self._latch_motor_fault(str(exc))
 
     def _latch_motor_fault(self, reason: str) -> None:
         guard = self._motor_guard
@@ -669,10 +650,23 @@ class BxiExample(Node):
         msg.torque = [0.0] * len(position)
         msg.kp = [0.0] * len(position)
         msg.kd = [0.0] * len(position)
-        self.act_pub.publish(msg)
+        if not self._shutting_down.is_set() and self.context.ok():
+            self.act_pub.publish(msg)
+
+    def _report_imu_diagnostics(self):
+        if (not self.imu_required or self._shutting_down.is_set()
+                or not self.context.ok()):
+            return
+        self.get_logger().info(
+            "IMU receive diagnostic (header age combines transport/executor delay, "
+            "not device age): " + json.dumps(
+                self._imu_diagnostics.snapshot(reset_window=True), separators=(",", ":")
+            )
+        )
 
     def publish_state_machine_info(self):
-        info = self.runtime.snapshot(include_graph=True)
+        encoder = self._state_machine_info_encoder
+        info = self.runtime.snapshot(include_graph=encoder.needs_graph)
         if info is None:
             return
         now = self.get_clock().now()
@@ -687,14 +681,11 @@ class BxiExample(Node):
         )
 
         msg = String()
-        msg.data = json.dumps(info, ensure_ascii=False, sort_keys=True)
+        msg.data = encoder.encode(info)
         self.state_machine_info_pub.publish(msg)
 
     def robot_reset(self, reset_step, release):
-        req = bxiSrv.RobotReset.Request()
-        req.reset_step = reset_step
-        req.release = release
-        req.header.frame_id = robot_name
+        req = robot_reset_request(reset_step, release)
 
         while not self.rest_srv.wait_for_service(timeout_sec=0.2):
             if self._shutting_down.is_set() or not rclpy.ok():
@@ -710,33 +701,18 @@ class BxiExample(Node):
                 ):
                     return False
 
+        if self._shutting_down.is_set() or not self.context.ok():
+            return False
         self.rest_srv.call_async(req)
         return True
 
     def sim_robot_reset(self):
-        req = bxiSrv.SimulationReset.Request()
-        req.header.frame_id = robot_name
-
-        base_pose = Pose()
-        base_pose.position.x = 0.0
-        base_pose.position.y = 0.0
-        base_pose.position.z = 1.0
-        base_pose.orientation.x = 0.0
-        base_pose.orientation.y = 0.0
-        base_pose.orientation.z = 0.0
-        base_pose.orientation.w = 1.0
-
-        joint_state = JointState()
-        joint_state.name = joint_name
-        joint_state.position = np.zeros(dof_num, dtype=np.float32).tolist()
-        joint_state.velocity = np.zeros(dof_num, dtype=np.float32).tolist()
-        joint_state.effort = np.zeros(dof_num, dtype=np.float32).tolist()
-
-        req.base_pose = base_pose
-        req.joint_state = joint_state
+        req = simulation_reset_request(ELF3_ARM_JOINTS)
 
         while not self.sim_rest_srv.wait_for_service(timeout_sec=1.0):
-            print("service not available, waiting again...")
+            if self._shutting_down.is_set() or not self.context.ok():
+                return
+            self.get_logger().info("simulation reset service not available; waiting")
 
         self.sim_rest_srv.call_async(req)
 
@@ -867,6 +843,7 @@ class BxiExample(Node):
         self.get_logger().warning(f"invalid motor override: {message}")
 
     def imu_callback(self, msg):
+        self._imu_diagnostics.phase("imu", "validate")
         if self.imu_required:
             stamp_status, stamp_age_ms = self._imu_stamp_observer.observe(msg.header.stamp)
             if stamp_status != "fresh":
@@ -886,24 +863,16 @@ class BxiExample(Node):
         quat = msg.orientation
         avel = msg.angular_velocity
         acceleration = msg.linear_acceleration
-        quaternion_norm = math.sqrt(
-            quat.w * quat.w + quat.x * quat.x + quat.y * quat.y + quat.z * quat.z
-        )
-        quaternion_valid = all(
-            math.isfinite(value) for value in (quat.w, quat.x, quat.y, quat.z)
-        ) and 0.9 <= quaternion_norm <= 1.1
-        vectors_valid = all(
-            math.isfinite(value)
-            for value in (
-                avel.x,
-                avel.y,
-                avel.z,
-                acceleration.x,
-                acceleration.y,
-                acceleration.z,
-            )
-        )
-        if not quaternion_valid or not vectors_valid:
+        x, y, z, w = quat.x, quat.y, quat.z, quat.w
+        gyro = (avel.x, avel.y, avel.z)
+        accel = (acceleration.x, acceleration.y, acceleration.z)
+        quaternion_norm = math.sqrt(w * w + x * x + y * y + z * z)
+        if not (
+            0.9 <= quaternion_norm <= 1.1
+            and all(map(math.isfinite, gyro))
+            and all(map(math.isfinite, accel))
+        ):
+            self._imu_diagnostics.rejected()
             now = time.monotonic()
             with self.lock_in:
                 self._imu_invalid_frame_count += 1
@@ -919,18 +888,18 @@ class BxiExample(Node):
                 )
             return
 
+        self._imu_diagnostics.phase("imu", "wait_input_lock")
+        lock_started_ns = time.monotonic_ns()
         with self.lock_in:
-            self.quat_xyzw[:] = quat.x, quat.y, quat.z, quat.w
-            self.quat_wxyz[:] = quat.w, quat.x, quat.y, quat.z
-            self.omega[:] = avel.x, avel.y, avel.z
-            self.linear_acceleration[:] = acceleration.x, acceleration.y, acceleration.z
+            lock_wait_ns = time.monotonic_ns() - lock_started_ns
+            self._imu_sample = ((x, y, z, w), gyro, accel)
+            first_frame = not self._imu_received
             self._imu_received = True
             self._imu_last_received_at = time.monotonic()
-            if not self._imu_first_received_logged:
-                self._imu_first_received_logged = True
-                self.get_logger().info(
-                    f"received first IMU frame on {self.topic_prefix}imu_data"
-                )
+        self._imu_diagnostics.phase("imu", "updated")
+        self._imu_diagnostics.accepted(lock_wait_ns)
+        if first_frame:
+            self.get_logger().info(f"received first IMU frame on {self.topic_prefix}imu_data")
 
     def touch_callback(self, _msg):
         pass
@@ -945,12 +914,21 @@ def main(args=None):
     rclpy.init(args=args)
     node = BxiExample(cpu_affinity_plan=_CPU_AFFINITY_PLAN)
 
-    executor = MultiThreadedExecutor(num_threads=3)
+    # Physics publishes high-rate telemetry. These short simulation callbacks
+    # run inline; the absolute-time controller already has its own thread.
+    executor = (
+        SingleThreadedExecutor()
+        if node.topic_prefix.startswith("simulation/")
+        else MultiThreadedExecutor(num_threads=3)
+    )
     try:
         executor.add_node(node)
         node.runtime.attach_executor(executor)
-        node.runtime.start()
-        executor.spin()
+        if not node._shutting_down.is_set() and node.context.ok():
+            node.runtime.start()
+            executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         try:
             node.destroy_node()

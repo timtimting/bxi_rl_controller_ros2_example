@@ -8,7 +8,8 @@ import json
 
 def generate_launch_description():
 
-    xml_file_name = "data/mujoco_simulation/elf3.xml"
+    # Keep the historical simulator-only launch name for existing users.
+    xml_file_name = "data/mujoco_simulation/elf3_half.xml"
     xml_file = os.path.join(get_package_share_path("bxi_example_py_elf3"), xml_file_name)
 
     return LaunchDescription(

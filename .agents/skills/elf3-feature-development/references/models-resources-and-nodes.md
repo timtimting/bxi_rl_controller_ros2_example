@@ -79,7 +79,7 @@ from ament_index_python.packages import get_package_share_directory
 
 
 package_share = Path(get_package_share_directory("bxi_example_py_elf3"))
-model_xml = package_share / "data" / "mujoco_simulation" / "elf3.xml"
+model_xml = package_share / "data" / "mujoco_simulation" / "elf3_half.xml"
 ```
 
 禁止以下写法，即使它在当前机器暂时有效：

@@ -1,12 +1,7 @@
 <mujoco model="elf3">
   <compiler angle="radian" meshdir="./meshes/"/>
 
-  <!-- Keep body-mounted cameras from clipping the robot when large terrains increase model extent. -->
-  <visual>
-    <map znear="0.0005" zfar="2"/>
-  </visual>
-
-  <size nkey="1" nuser_sensor="11"/>
+  <size nkey="1"/>
 
   <default>
     <default class="elf3">
@@ -22,11 +17,6 @@
     <material name="silver" rgba="0.7 0.7 0.7 1"/>
     <material name="black" rgba="0.2 0.2 0.2 1"/>
     <mesh name="torso_link" content_type="model/stl" file="torso_link.STL"/>
-    <mesh name="head_z_link" content_type="model/stl" file="head_z_link.STL"/>
-    <mesh name="head_y_link" content_type="model/stl" file="head_y_link.STL"/>
-    <mesh name="waist_y_link" content_type="model/stl" file="waist_y_link.STL"/>
-    <mesh name="waist_x_link" content_type="model/stl" file="waist_x_link.STL"/>
-    <mesh name="waist_z_link" content_type="model/stl" file="waist_z_link.STL"/>
     <mesh name="l_shoulder_y_link" content_type="model/stl" file="l_shoulder_y_link.STL"/>
     <mesh name="l_shoulder_x_link" content_type="model/stl" file="l_shoulder_x_link.STL"/>
     <mesh name="l_shoulder_z_link" content_type="model/stl" file="l_shoulder_z_link.STL"/>
@@ -53,33 +43,7 @@
       <site name="imu_in_torso" pos="0 0 0" size="0.01"/>
       <!-- Stable chase camera: stays behind the torso and re-aims at it every frame. -->
       <camera name="tracking" pos="-4 0 1.5" mode="targetbody" target="torso_link"/>
-      <include file="sensors/body_depth_camera_camera.xml"/>
       <light pos="0 0 2" dir="0 0 -1" mode="trackcom"/>
-      <body name="waist_y_link" pos="0 0 -0.2265">
-        <inertial pos="0 0 0" mass="0.06620328" fullinertia="1.106e-05 1.847e-05 2.803e-05 0 0 0"/>
-        <joint name="waist_y_joint" pos="0 0 0" axis="0 1 0" range="-0.5236 0.5236" actuatorfrcrange="-100 100" armature="0.0274702"/>
-        <geom rgba="0.752941 0.752941 0.752941 1" mesh="waist_y_link"/>
-        <body name="waist_x_link">
-          <inertial pos="-0.00930435 0 -0.01487864" mass="0.24344947" fullinertia="0.0001527 0.00021777 0.00028814 0 2.968e-05 0"/>
-          <joint name="waist_x_joint" pos="0 0 0" axis="1 0 0" range="-0.2618 0.2618" actuatorfrcrange="-100 100" armature="0.0412054"/>
-          <geom rgba="0.752941 0.752941 0.752941 1" mesh="waist_x_link"/>
-          <body name="waist_z_link">
-            <inertial pos="0.00010085 -0.00035077 -0.12669367" mass="5.2693813" fullinertia="0.02160456 0.01703101 0.01459524 -0.0001496 -0.00010652 0.00016276"/>
-            <joint name="waist_z_joint" pos="0 0 0" axis="0 0 1" range="-2.8798 2.8798" actuatorfrcrange="-150 150" armature="0.044688"/>
-            <geom rgba="0.752941 0.752941 0.752941 1" mesh="waist_z_link"/>
-            <geom name="waist_z_1_collision" class="collision" size="0.055 0.03" pos="0 0 -0.156" quat="0.707107 0.707107 0 0" condim="1"/>
-            <geom name="waist_z_2_collision" class="collision" size="0.055 0.053" pos="0 0 -0.103" quat="0 1 0 0" condim="1"/>
-            <body name="l_hip_y_link" pos="0 0.136 -0.156">
-              <inertial pos="-0.02327137 -0.0044378 0.00220394" mass="1.74663835" fullinertia="0.00270621 0.00206302 0.00218919 8.023e-05 1.126e-05 5.888e-05"/>
-              <joint name="l_hip_y_joint" pos="0 0 0" axis="0 1 0" range="-2.8798 2.8798" actuatorfrcrange="-150 150" armature="0.044688"/>
-            </body>
-            <body name="r_hip_y_link" pos="0 -0.136 -0.156">
-              <inertial pos="-0.02327137 0.00327913 0.00019704" mass="1.74663841" fullinertia="0.00273024 0.00207512 0.00220112 -9.182e-05 -8.82e-06 -7.27e-05"/>
-              <joint name="r_hip_y_joint" pos="0 0 0" axis="0 1 0" range="-2.8798 2.8798" actuatorfrcrange="-150 150" armature="0.044688"/>
-            </body>
-          </body>
-        </body>
-      </body>
       <body name="l_shoulder_y_link" pos="0 0.178 0.087">
         <inertial pos="-0.0232938 -0.00424861 0.00174581" mass="0.99747353" fullinertia="0.00104473 0.00086991 0.00094265 5.318e-05 9.75e-06 1.522e-05"/>
         <joint name="l_shoulder_y_joint" pos="0 0 0" axis="0 1 0" range="-2.8798 2.8798" actuatorfrcrange="-50 50" armature="0.0137351"/>
@@ -160,19 +124,6 @@
           </body>
         </body>
       </body>
-      <body name="head_z_link" pos="0 0 0.2995">
-        <inertial pos="2.48e-06 -2.072e-05 -0.07141233" mass="0.37665142" fullinertia="0.00192005 0.00110511 0.00095156 -1.6e-07 1.7e-07 7e-08"/>
-        <joint name="head_z_joint" pos="0 0 0" axis="0 0 1" range="-1.57 1.57" actuatorfrcrange="-21 21" armature="0.00424198"/>
-        <geom rgba="0.752941 0.752941 0.752941 1" mesh="head_z_link"/>
-        <body name="head_y_link">
-          <inertial pos="0.00693497 0.00114433 -0.00987703" mass="1.57425673" fullinertia="0.00294861 0.0032495 0.00265366 8.37e-06 0.00021043 -1.401e-05"/>
-          <joint name="head_y_joint" pos="0 0 0" axis="0 1 0" range="-0.785 0.785" actuatorfrcrange="-21 21" armature="0.00424198"/>
-          <geom rgba="0.752941 0.752941 0.752941 1" mesh="head_y_link"/>
-          <geom name="head_collision" class="collision" size="0.065" fromto="-0.01 0 0.0005 0.02 0 0.0005" condim="1"/>
-          <include file="sensors/head_depth_camera_camera.xml"/>
-          <include file="sensors/head_lidar_mount.xml"/>
-        </body>
-      </body>
     </body>
   </worldbody>
 
@@ -182,14 +133,6 @@
   </equality>
 
   <actuator>
-    <motor name="waist_y_joint" joint="waist_y_joint" gear="1" ctrllimited='true' ctrlrange='-100 100'/>
-    <motor name="waist_x_joint" joint="waist_x_joint" gear="1" ctrllimited='true' ctrlrange='-100 100'/>
-    <motor name="waist_z_joint" joint="waist_z_joint" gear="1" ctrllimited='true' ctrlrange='-150 150'/>
-
-    <motor name="l_hip_y_joint" joint="l_hip_y_joint" gear="1" ctrllimited='true' ctrlrange='-150 150'/>
-
-    <motor name="r_hip_y_joint" joint="r_hip_y_joint" gear="1" ctrllimited='true' ctrlrange='-150 150'/>
-
     <motor name="l_shoulder_y_joint" joint="l_shoulder_y_joint" gear="1" ctrllimited='true' ctrlrange='-50 50'/>
     <motor name="l_shoulder_x_joint" joint="l_shoulder_x_joint" gear="1" ctrllimited='true' ctrlrange='-50 50'/>
     <motor name="l_shoulder_z_joint" joint="l_shoulder_z_joint" gear="1" ctrllimited='true' ctrlrange='-25 25'/>
@@ -205,9 +148,6 @@
     <motor name="r_wrist_x_joint" joint="r_wrist_x_joint" gear="1" ctrllimited='true' ctrlrange='-25 25'/>
     <motor name="r_wrist_y_joint" joint="r_wrist_y_joint" gear="1" ctrllimited='true' ctrlrange='-25 25'/>
     <motor name="r_wrist_z_joint" joint="r_wrist_z_joint" gear="1" ctrllimited='true' ctrlrange='-25 25'/>
-
-    <motor name="head_z_joint" joint="head_z_joint" gear="1" ctrllimited='true' ctrlrange='-21 21'/>
-    <motor name="head_y_joint" joint="head_y_joint" gear="1" ctrllimited='true' ctrlrange='-21 21'/>
   </actuator>
 
   <sensor>
@@ -215,11 +155,8 @@
     <framequat name="torso_quat" objtype="site" objname="imu_in_torso"/>
     <velocimeter name="torso_lin_vel" site="imu_in_torso"/>
     <accelerometer name="torso_lin_acc" site="imu_in_torso"/>
-    <include file="sensors/body_depth_camera_sensor.xml"/>
-    <include file="sensors/head_depth_camera_sensor.xml"/>
   </sensor>
 
-  <include file="sensors/head_lidar.xml"/>
-
-  <include file="terrains/universal_test/universal_test_terrain_compact.xml"/>
+  <include file="terrains/universal_test/assets.xml"/>
+  <include file="terrains/universal_test/base.xml"/>
 </mujoco>

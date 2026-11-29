@@ -9,7 +9,7 @@ from bxi_example_py_elf3.framework.runtime.mod_loader import load_mod_runtime
 from bxi_example_py_elf3.framework.runtime.state_builder import build_robot_states
 from bxi_example_py_elf3.policies.joints import (
     ELF3_ISAAC_PARAMETERS,
-    ELF3_POLICY_JOINTS,
+    ELF3_ARM_JOINTS,
 )
 
 
@@ -19,7 +19,6 @@ sys.path.insert(0, str(MOD_ROOT / "com.bxi.basic_actions"))
 
 from applause_state import (  # noqa: E402
     ApplauseState,
-    HALF_LOWER_HOLD_JOINTS,
     PlaybackClip,
     load_clip,
 )
@@ -36,17 +35,8 @@ class ClipHandle:
 
 class Context:
     def __init__(self):
-        lower = (
-            "waist_y_joint",
-            "waist_x_joint",
-            "waist_z_joint",
-            "l_hip_y_joint",
-            "r_hip_y_joint",
-        )
-        arms = ELF3_POLICY_JOINTS.names[-14:]
-        self.robot_layout = JointLayout.create(lower + arms)
+        self.robot_layout = ELF3_ARM_JOINTS
         position = np.zeros(self.robot_layout.dof_num, dtype=np.float64)
-        position[: len(lower)] = (0.11, 0.12, 0.13, 0.14, 0.15)
         velocity = np.zeros_like(position)
         self.robot_joints = JointStateView(self.robot_layout, position, velocity)
         self.requested = []
@@ -59,38 +49,18 @@ class Context:
         return True
 
 
-def test_lower_hold_joints_match_connected_motor_mask():
-    connected = 0x1FFF820F
-    lower_names = ELF3_POLICY_JOINTS.names[:15]
-    assert tuple(
-        name for index, name in enumerate(lower_names) if connected & (1 << index)
-    ) == HALF_LOWER_HOLD_JOINTS
-
-
-def test_applause_uses_clip_for_arms_and_holds_available_lower_joints():
-    clip = PlaybackClip(
-        positions=np.array([[0.1] * 14, [0.2] * 14], dtype=np.float32),
-        fps=10.0,
-    )
-    state = ApplauseState("applause", 1, ClipHandle(clip))
+def test_applause_preserves_clip_order_for_both_arms():
+    positions = np.arange(28, dtype=np.float32).reshape(2, 14) / 100
+    state = ApplauseState("applause", 1, ClipHandle(PlaybackClip(positions, fps=10.0)))
     ctx = Context()
+    assert state.is_available(ctx)
     state.on_prepare(ctx, None)
     frame = state.get_entry_frame(ctx)
-    layout = ELF3_ISAAC_PARAMETERS.layout
-    for index, name in enumerate(ctx.robot_layout.names[:5]):
-        assert np.isclose(frame.qpos[layout.index(name)], 0.11 + index * 0.01)
-    assert np.isclose(
-        frame.qpos[layout.index("l_knee_y_joint")],
-        ELF3_ISAAC_PARAMETERS.default_position[layout.index("l_knee_y_joint")],
-    )
-    for name in ELF3_POLICY_JOINTS.names[-14:]:
-        assert np.isclose(frame.qpos[layout.index(name)], 0.1)
-
-    ctx.robot_joints.position[:5] = 1.0
+    assert frame.layout.names == ELF3_ARM_JOINTS.names
+    np.testing.assert_array_equal(frame.qpos, positions[0])
     state.sample_running_frame(ctx, 0.1, advance=True)
     frame = state.sample_running_frame(ctx, 0.1, advance=True)
-    assert np.isclose(frame.qpos[layout.index("waist_y_joint")], 0.11)
-    assert np.isclose(frame.qpos[layout.index("l_shoulder_y_joint")], 0.2)
+    np.testing.assert_array_equal(frame.qpos, positions[1])
 
 
 def test_applause_finishes_in_static_initial_pose():
@@ -104,7 +74,7 @@ def test_applause_finishes_in_static_initial_pose():
     assert ctx.requested[0][0] == "com.bxi.basic_actions/pd_brake"
 
 
-def test_applause_rejects_missing_or_invalid_connected_lower_feedback():
+def test_applause_rejects_missing_or_invalid_arm_feedback():
     clip = PlaybackClip(np.zeros((1, 14), dtype=np.float32), fps=10.0)
     state = ApplauseState("applause", 1, ClipHandle(clip))
     ctx = Context()
@@ -126,7 +96,12 @@ def test_initial_pose_requires_no_model():
     state = PdBrakeState("pd_brake", 2)
     frame = state.get_entry_frame(Context())
     assert state.required_resources == ()
-    np.testing.assert_array_equal(frame.qpos, ELF3_ISAAC_PARAMETERS.default_position)
+    assert frame.layout.names == ELF3_ARM_JOINTS.names
+    for i, name in enumerate(frame.layout.names):
+        original = ELF3_ISAAC_PARAMETERS.layout.index(name)
+        assert frame.qpos[i] == ELF3_ISAAC_PARAMETERS.default_position[original]
+        assert frame.kp[i] == ELF3_ISAAC_PARAMETERS.kp[original]
+        assert frame.kd[i] == ELF3_ISAAC_PARAMETERS.kd[original]
 
 
 def test_half_body_mod_exposes_only_requested_states():

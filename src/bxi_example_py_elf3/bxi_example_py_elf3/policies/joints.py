@@ -1,49 +1,19 @@
 """Named joint layouts and parameters owned by the built-in ELF3 policies."""
 
-from bxi_example_py_elf3.framework.joints import JointLayout, JointParameterSet
+from bxi_example_py_elf3.elf3.model import ELF3_BODY_JOINTS as ELF3_POLICY_JOINTS
+from bxi_example_py_elf3.framework.joints import JointParameterSet
 
 
-ELF3_POLICY_JOINTS = JointLayout(
-    (
-        "waist_y_joint",
-        "waist_x_joint",
-        "waist_z_joint",
-        "l_hip_y_joint",
-        "l_hip_x_joint",
-        "l_hip_z_joint",
-        "l_knee_y_joint",
-        "l_ankle_y_joint",
-        "l_ankle_x_joint",
-        "r_hip_y_joint",
-        "r_hip_x_joint",
-        "r_hip_z_joint",
-        "r_knee_y_joint",
-        "r_ankle_y_joint",
-        "r_ankle_x_joint",
-        "l_shoulder_y_joint",
-        "l_shoulder_x_joint",
-        "l_shoulder_z_joint",
-        "l_elbow_y_joint",
-        "l_wrist_x_joint",
-        "l_wrist_y_joint",
-        "l_wrist_z_joint",
-        "r_shoulder_y_joint",
-        "r_shoulder_x_joint",
-        "r_shoulder_z_joint",
-        "r_elbow_y_joint",
-        "r_wrist_x_joint",
-        "r_wrist_y_joint",
-        "r_wrist_z_joint",
-    ),
-    label="ELF3 29-joint policy",
+ELF3_LOWER_BODY_JOINTS = ELF3_POLICY_JOINTS.select(
+    ELF3_POLICY_JOINTS.names[:15],
+    label="ELF3 waist and legs policy",
+)
+
+ELF3_ARM_JOINTS = ELF3_POLICY_JOINTS.select(
+    ELF3_POLICY_JOINTS.names[-14:], label="ELF3 arms"
 )
 
 ELF3_CONNECTED_POSITION_LIMITS = {
-    "waist_y_joint": (-0.5236, 0.5236),
-    "waist_x_joint": (-0.2618, 0.2618),
-    "waist_z_joint": (-2.8798, 2.8798),
-    "l_hip_y_joint": (-2.8798, 2.8798),
-    "r_hip_y_joint": (-2.8798, 2.8798),
     "l_shoulder_y_joint": (-2.8798, 2.8798),
     "l_shoulder_x_joint": (-0.34907, 3.0543),
     "l_shoulder_z_joint": (-2.8798, 2.8798),
@@ -60,13 +30,14 @@ ELF3_CONNECTED_POSITION_LIMITS = {
     "r_wrist_z_joint": (-0.7854, 0.7854),
 }
 
-# Command-side caps based on the half-body simulation's actuator force ranges.
+# In zero torque the position field echoes the encoders as the arms relax.
+ELF3_ZERO_TORQUE_POSITION_LIMITS = {
+    name: (lower * 1.20, upper * 1.20)
+    for name, (lower, upper) in ELF3_CONNECTED_POSITION_LIMITS.items()
+}
+
+# Command-side caps for the connected arm motors.
 ELF3_CONNECTED_TORQUE_LIMITS = {
-    "waist_y_joint": 100.0,
-    "waist_x_joint": 100.0,
-    "waist_z_joint": 150.0,
-    "l_hip_y_joint": 150.0,
-    "r_hip_y_joint": 150.0,
     "l_shoulder_y_joint": 50.0,
     "l_shoulder_x_joint": 50.0,
     "l_shoulder_z_joint": 25.0,
@@ -157,8 +128,14 @@ ELF3_ISAAC_PARAMETERS = JointParameterSet.from_rows(
     ),
 )
 
+ELF3_ARM_PARAMETERS = ELF3_ISAAC_PARAMETERS.select(ELF3_ARM_JOINTS)
+
 __all__ = [
+    "ELF3_ARM_PARAMETERS",
+    "ELF3_ARM_JOINTS",
+    "ELF3_LOWER_BODY_JOINTS",
     "ELF3_CONNECTED_POSITION_LIMITS",
+    "ELF3_ZERO_TORQUE_POSITION_LIMITS",
     "ELF3_CONNECTED_TORQUE_LIMITS",
     "ELF3_ISAAC_JOINTS",
     "ELF3_ISAAC_PARAMETERS",

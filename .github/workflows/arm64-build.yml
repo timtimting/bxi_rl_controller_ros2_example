@@ -53,13 +53,7 @@ jobs:
           echo "tag_name=${VERSION}" >> "$GITHUB_ENV"
 
       - name: Install ccache
-        run: |
-          sudo sed -i \
-            -e 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
-            -e 's|http://ports.ubuntu.com/ubuntu-ports|https://ports.ubuntu.com/ubuntu-ports|g' \
-            /etc/apt/sources.list
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y ccache python3-pip
+        run: bash .github/scripts/install-build-deps.sh ccache python3-pip
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -89,7 +83,16 @@ jobs:
               -Wall -Wextra -Wpedantic
           "
 
+      - name: Detect Installed Policy Models
+        id: policies
+        run: |
+          MODEL_ROOT="${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
+          test -d "$MODEL_ROOT"
+          MODEL_COUNT="$(find -L "$MODEL_ROOT" -type f -name '*.onnx' | wc -l)"
+          echo "count=$MODEL_COUNT" >> "$GITHUB_OUTPUT"
+
       - name: Install RKNN Conversion Tools
+        if: steps.policies.outputs.count != '0'
         run: |
           python3 -m pip install --no-cache-dir torch==2.4.0
           python3 -m pip install --no-cache-dir \
@@ -98,6 +101,7 @@ jobs:
             onnxruntime==1.23.2 opencv-python==4.10.0.84
 
       - name: Build RK3588 Models
+        if: steps.policies.outputs.count != '0'
         run: |
           python3 tools/build_rknn_release.py \
             --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
@@ -147,8 +151,8 @@ jobs:
           tar -tzf "${ARTIFACT}" | grep -Fx \
             "${PACKAGE_NAME}/requirement.txt"
           MODEL_ROOT="${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
-          MODEL_COUNT="$(find "$MODEL_ROOT" -type f -name '*.onnx' | wc -l)"
-          test "$MODEL_COUNT" -gt 0
+          MODEL_COUNT="${{ steps.policies.outputs.count }}"
+          test -s "$MODEL_ROOT/com.bxi.half_demo/mod.yaml"
           test "$(tar -tzf "${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
           test "$(tar -tzf "${ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
           tar -tzf "${ARTIFACT}" | grep -Fx \
@@ -181,6 +185,25 @@ jobs:
           port: ${{ secrets.SSH_PORT || 22 }}
           source: bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz,bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz.sha256
           target: ${{ secrets.DEPLOY_PATH }}/arm64/${{ env.PACKAGE_NAME }}
+
+      - name: Stage Deployment Scripts
+        run: |
+          bash -n script/usr_pro.sh
+          bash -n script/test_pro.sh
+          install -Dm 0755 script/usr_pro.sh deployment-scripts/bxi_ws/usr_pro.sh
+          install -Dm 0755 script/test_pro.sh deployment-scripts/robot_test/test_pro.sh
+
+      - name: SCP Upload Deployment Scripts
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          source: deployment-scripts/bxi_ws/usr_pro.sh,deployment-scripts/robot_test/test_pro.sh
+          target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}
+          strip_components: 1
+          overwrite: true
 
       - name: Create GitHub Release
         if: github.event_name != 'pull_request'

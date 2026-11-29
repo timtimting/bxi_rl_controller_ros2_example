@@ -8,33 +8,21 @@ from pathlib import Path
 
 import numpy as np
 
-from bxi_example_py_elf3.framework.joints import JointLayout
+from bxi_example_py_elf3.framework.joints import CompiledJointMap
 from bxi_example_py_elf3.framework.mod_api import ResourceHandle, RobotControlState
-from bxi_example_py_elf3.framework.mod_api.hardware_launch import (
-    DEFAULT_EXTRA_MOTOR_DISABLE_MASK,
-)
 from bxi_example_py_elf3.policies.joints import (
+    ELF3_ARM_JOINTS,
     ELF3_CONNECTED_POSITION_LIMITS,
-    ELF3_ISAAC_PARAMETERS,
+    ELF3_ARM_PARAMETERS,
     ELF3_POLICY_JOINTS,
 )
 
 
 SOURCE_NAMES = ELF3_POLICY_JOINTS.names
-SOURCE_INDICES = np.asarray(
-    [index for index in range(len(SOURCE_NAMES)) if not DEFAULT_EXTRA_MOTOR_DISABLE_MASK & (1 << index)],
-    dtype=np.intp,
-)
-JOINT_NAMES = tuple(SOURCE_NAMES[index] for index in SOURCE_INDICES)
-TEST_LAYOUT = JointLayout(JOINT_NAMES, label="ELF3 connected suspended run")
-PARAMETERS = ELF3_ISAAC_PARAMETERS
-PARAMETER_INDICES = np.asarray(
-    [PARAMETERS.layout.index(name) for name in JOINT_NAMES], dtype=np.intp
-)
-KP = PARAMETERS.kp[PARAMETER_INDICES].copy()
-KD = PARAMETERS.kd[PARAMETER_INDICES].copy()
-RUN_CENTER = PARAMETERS.default_position[PARAMETER_INDICES].copy()
-
+TEST_LAYOUT = ELF3_ARM_JOINTS
+JOINT_NAMES = TEST_LAYOUT.names
+SOURCE_INDICES = [ELF3_POLICY_JOINTS.index(name) for name in JOINT_NAMES]
+RUN_CENTER = ELF3_ARM_PARAMETERS.default_position
 LIMITS = ELF3_CONNECTED_POSITION_LIMITS
 POSITION_MIN = np.asarray([LIMITS[name][0] for name in JOINT_NAMES])
 POSITION_MAX = np.asarray([LIMITS[name][1] for name in JOINT_NAMES])
@@ -66,17 +54,7 @@ ARM_COLLISION_RANGES_DEG = {
     "shoulder_x_joint": (-5.9, 175.0),
     "shoulder_y_joint": (-165.0, 165.0),
 }
-HIP_WAIST_SWEEPS_DEG = (
-    (("l_hip_y_joint", "r_hip_y_joint"), 20.0),
-    (("waist_z_joint",), 30.0),
-    (("waist_x_joint",), 10.0),
-    (("waist_y_joint",), 15.0),
-)
 ARM_ZERO = np.zeros(TEST_LAYOUT.dof_num, dtype=np.float32)
-HIP_INDICES = np.asarray(
-    [TEST_LAYOUT.index(name) for name in ("l_hip_y_joint", "r_hip_y_joint")],
-    dtype=np.intp,
-)
 
 
 def arm_range_segments() -> tuple:
@@ -140,32 +118,6 @@ def arm_range_segments() -> tuple:
     return tuple(segments)
 
 
-ARM_SEGMENT_COUNT = len(arm_range_segments())
-
-
-def half_range_segments() -> tuple:
-    segments = list(arm_range_segments())
-    previous = segments[-1][1].copy()
-    for names, amplitude_deg in HIP_WAIST_SWEEPS_DEG:
-        indices = tuple(TEST_LAYOUT.index(name) for name in names)
-        amplitude = math.radians(amplitude_deg)
-        for name in names:
-            low, high = LIMITS[name]
-            if -amplitude < low + LIMIT_MARGIN_RAD or amplitude > high - LIMIT_MARGIN_RAD:
-                raise ValueError(f"unsafe half-body sweep range for {name}")
-        for angle in (-amplitude, amplitude, 0.0):
-            target = ARM_ZERO.copy()
-            target[list(indices)] = angle
-            travel_deg = max(
-                abs(math.degrees(float(target[index] - previous[index])))
-                for index in indices
-            )
-            duration = max(1.5, 1.875 * travel_deg / RETURN_SPEED_DEG_S)
-            segments.append((previous.copy(), target.copy(), names, duration))
-            previous = target
-    return tuple(segments)
-
-
 def minimum_jerk_progress(value: float) -> float:
     value = min(max(value, 0.0), 1.0)
     return 10.0 * value**3 - 15.0 * value**4 + 6.0 * value**5
@@ -207,8 +159,9 @@ class RunningSession:
         self.last_feedback_stamp = None
         self.last_feedback_at = 0.0
         self.last_control_at = 0.0
+        self._feedback_map = None
 
-    def measured(self, ctx) -> np.ndarray:
+    def measured(self, ctx, layout=TEST_LAYOUT) -> np.ndarray:
         now = time.monotonic()
         stamp = ctx.robot_joints.timestamp_ns
         if stamp != self.last_feedback_stamp:
@@ -217,10 +170,11 @@ class RunningSession:
         if now - self.last_feedback_at > FEEDBACK_TIMEOUT_SEC:
             raise ValueError("connected joint feedback is stale")
         positions = ctx.robot_joints.position
-        result = np.asarray(
-            [positions[ctx.robot_layout.index(name)] for name in JOINT_NAMES],
-            dtype=np.float64,
-        )
+        mapping = self._feedback_map
+        if mapping is None or mapping.source != ctx.robot_layout or mapping.target != layout:
+            mapping = CompiledJointMap.compile(ctx.robot_layout, layout)
+            self._feedback_map = mapping
+        result = positions if mapping.is_identity else positions[mapping.indices]
         if not np.isfinite(result).all():
             raise ValueError("connected joint feedback contains non-finite positions")
         return result
@@ -239,13 +193,15 @@ class SuspendedRunBase(RobotControlState):
         super().__init__(name, state_id, resources=resources)
         self.session = session
         self.default_stop_state = default_stop_state
-        self.last_command = ARM_ZERO.copy()
-        self._output_position = PARAMETERS.default_position.copy()
-        self._output_kp = np.zeros(PARAMETERS.layout.dof_num, dtype=np.float32)
-        self._output_kd = np.zeros(PARAMETERS.layout.dof_num, dtype=np.float32)
+        self.layout = TEST_LAYOUT
+        self.center = RUN_CENTER
+        self.zero = ARM_ZERO
+        self.kp = ELF3_ARM_PARAMETERS.kp
+        self.kd = ELF3_ARM_PARAMETERS.kd
+        self.last_command = self.zero.copy()
+        self.stop_from = self.zero.copy()
+        self.stop_target = self.zero.copy()
         self.stopping = False
-        self.stop_from = ARM_ZERO.copy()
-        self.stop_target = ARM_ZERO.copy()
         self.stop_state = default_stop_state
         self.stop_trigger = ""
         self.stop_started_at = 0.0
@@ -262,14 +218,14 @@ class SuspendedRunBase(RobotControlState):
             if self.session.last_control_at and now - self.session.last_control_at > COMMAND_GAP_TIMEOUT_SEC:
                 raise ValueError("running control cycle gap exceeded 50 ms")
             self.session.last_control_at = now
-            return self.session.measured(ctx)
+            return self.session.measured(ctx, self.layout)
         except (KeyError, ValueError) as exc:
             self._fault(ctx, str(exc))
             return None
 
-    def _command(self, ctx, position, kp=KP, kd=KD) -> None:
+    def _command(self, ctx, position, kp=None, kd=None) -> None:
         position = np.asarray(position, dtype=np.float64)
-        if position.shape != (TEST_LAYOUT.dof_num,) or not np.isfinite(position).all():
+        if position.shape != (self.layout.dof_num,) or not np.isfinite(position).all():
             self._fault(ctx, "invalid running command position")
             return
         invalid = np.flatnonzero(
@@ -277,20 +233,14 @@ class SuspendedRunBase(RobotControlState):
             | (position > POSITION_MAX - LIMIT_MARGIN_RAD)
         )
         if invalid.size:
-            self._fault(ctx, f"running command exceeds {JOINT_NAMES[int(invalid[0])]} position limit")
+            self._fault(ctx, f"running command exceeds {self.layout.names[int(invalid[0])]} position limit")
             return
         self.last_command[:] = position
-        self._output_position[PARAMETER_INDICES] = position
-        self._output_kp[PARAMETER_INDICES] = kp
-        self._output_kd[PARAMETER_INDICES] = kd
         self._apply_frame(
             ctx,
             self._motor_frame(
-                ctx,
-                self._output_position,
-                self._output_kp,
-                self._output_kd,
-                layout=PARAMETERS.layout,
+                ctx, position, self.kp if kp is None else kp,
+                self.kd if kd is None else kd, layout=self.layout,
             ),
         )
 
@@ -307,7 +257,7 @@ class SuspendedRunBase(RobotControlState):
         self.stopping = True
         self.stop_started_at = time.monotonic()
         self.stop_from[:] = self.last_command
-        self.stop_target[:] = RUN_CENTER if target_state == PD_BRAKE else ARM_ZERO
+        self.stop_target[:] = self.center if target_state == PD_BRAKE else self.zero
         self.stop_state = target_state
         self.stop_trigger = (
             f"{self.name.rsplit('/', 1)[-1]}_stopped"
@@ -330,7 +280,7 @@ class SuspendedRunBase(RobotControlState):
         target = self.stop_from + minimum_jerk_progress(elapsed / self.stop_duration) * (
             self.stop_target - self.stop_from
         )
-        self._command(ctx, target, KP * 1.1, KD * 1.05)
+        self._command(ctx, target, self.kp * 1.1, self.kd * 1.05)
         if self.session.faulted or elapsed < self.stop_duration:
             return
         if np.max(np.abs(measured - self.stop_target)) <= EXIT_TOLERANCE_RAD:
@@ -364,16 +314,16 @@ class RunningState(SuspendedRunBase):
         self.phase_started_at = 0.0
         self.next_frame_at = 0.0
         self.frame_index = 0
-        self.blend_from = RUN_CENTER.copy()
+        self.blend_from = self.center.copy()
 
     def is_available(self, ctx) -> bool:
-        if self.session.faulted or not set(JOINT_NAMES).issubset(ctx.robot_layout.names):
+        if self.session.faulted or self.layout.missing_from(ctx.robot_layout):
             return False
         try:
-            measured = self.session.measured(ctx)
+            measured = self.session.measured(ctx, self.layout)
         except (KeyError, ValueError):
             return False
-        return bool(np.max(np.abs(measured - RUN_CENTER)) <= ENTRY_TOLERANCE_RAD)
+        return bool(np.max(np.abs(measured - self.center)) <= ENTRY_TOLERANCE_RAD)
 
     def on_enter(self, ctx) -> None:
         self.frames = self._trajectory.get()
@@ -385,11 +335,11 @@ class RunningState(SuspendedRunBase):
         measured = self._checked_feedback(ctx)
         if measured is None:
             return
-        error = np.max(np.abs(measured - RUN_CENTER))
+        error = np.max(np.abs(measured - self.center))
         if error > ENTRY_TOLERANCE_RAD:
             self._fault(ctx, f"initial pose is not centered: {math.degrees(error):.2f} deg")
             return
-        self.blend_from[:] = measured
+        self.blend_from = measured.copy()
         self.last_command[:] = measured
 
     def on_update(self, ctx, dt: float) -> None:
@@ -430,58 +380,41 @@ class RunningState(SuspendedRunBase):
 
 
 class ArmRangeState(SuspendedRunBase):
-    """Sweep connected arms, then hip pitch and waist without other leg motors."""
+    """Sweep the active joints of the arm simulator or connected hardware."""
 
     def __init__(self, name: str, state_id: int, session: RunningSession) -> None:
         super().__init__(name, state_id, session, INITIAL_POS)
-        self.segments = half_range_segments()
-        self.entry_start = ARM_ZERO.copy()
+        self.segments = arm_range_segments()
+        self.entry_start = self.zero.copy()
         self.entry_duration = self.segments[0][3]
         self.segment_index = 0
         self.segment_started_at = 0.0
         self.holding = False
 
     def is_available(self, ctx) -> bool:
-        if self.session.faulted or not set(JOINT_NAMES).issubset(ctx.robot_layout.names):
+        if self.session.faulted or self.layout.missing_from(ctx.robot_layout):
             return False
         try:
-            measured = self.session.measured(ctx)
+            measured = self.session.measured(ctx, self.layout)
         except (KeyError, ValueError):
             return False
-        return bool(np.max(np.abs(measured - ARM_ZERO)) <= ENTRY_TOLERANCE_RAD)
+        return bool(np.max(np.abs(measured - self.zero)) <= ENTRY_TOLERANCE_RAD)
 
     def on_enter(self, ctx) -> None:
         self.session.last_control_at = 0.0
         measured = self._checked_feedback(ctx)
         if measured is None:
             return
-        error = np.max(np.abs(measured - ARM_ZERO))
+        error = np.max(np.abs(measured - self.zero))
         if error > ENTRY_TOLERANCE_RAD:
             self._fault(ctx, f"zero pose is not centered: {math.degrees(error):.2f} deg")
             return
         self.last_command[:] = measured
-        self.entry_start[:] = measured
-        segments = list(half_range_segments())
-        for group_index, (names, _) in enumerate(HIP_WAIST_SWEEPS_DEG):
-            indices = np.asarray([TEST_LAYOUT.index(name) for name in names], dtype=np.intp)
-            first_segment = ARM_SEGMENT_COUNT + 3 * group_index
-            held = measured[indices]
-            for start, target, _, _ in segments[:first_segment]:
-                start[indices] = held
-                target[indices] = held
-            start, target, motion_names, duration = segments[first_segment]
-            start[indices] = held
-            travel_deg = max(
-                abs(math.degrees(float(target[index] - start[index])))
-                for index in indices
-            )
-            duration = max(duration, 1.875 * travel_deg / RETURN_SPEED_DEG_S)
-            segments[first_segment] = (start, target, motion_names, duration)
-        self.segments = tuple(segments)
+        self.entry_start = measured.copy()
         first_target = self.segments[0][1]
         first_names = self.segments[0][2]
         first_travel_deg = max(
-            abs(math.degrees(first_target[TEST_LAYOUT.index(name)] - measured[TEST_LAYOUT.index(name)]))
+            abs(math.degrees(first_target[self.layout.index(name)] - measured[self.layout.index(name)]))
             for name in first_names
         )
         self.entry_duration = max(1.5, 1.875 * first_travel_deg / RETURN_SPEED_DEG_S)
@@ -511,7 +444,7 @@ class ArmRangeState(SuspendedRunBase):
             self._command(ctx, target)
             if elapsed >= 0.2:
                 error = max(
-                    abs(measured[TEST_LAYOUT.index(name)] - target[TEST_LAYOUT.index(name)])
+                    abs(measured[self.layout.index(name)] - target[self.layout.index(name)])
                     for name in names
                 )
                 if error > math.radians(5.0):

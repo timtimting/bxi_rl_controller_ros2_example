@@ -5,26 +5,21 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
+from bxi_example_py_elf3.elf3.model import ELF3_RESET_JOINTS
 from bxi_example_py_elf3.framework.mod_api.hardware_launch import (
     DEFAULT_EXTRA_MOTOR_DISABLE_MASK,
     HALF_DEMO_REQUIRED_MOTOR_DISABLE_MASK,
 )
 from bxi_example_py_elf3.policies.joints import (
+    ELF3_ARM_JOINTS,
     ELF3_CONNECTED_POSITION_LIMITS,
     ELF3_CONNECTED_TORQUE_LIMITS,
-    ELF3_POLICY_JOINTS,
+    ELF3_ZERO_TORQUE_POSITION_LIMITS,
 )
 
 
 EXPECTED_MOTOR_DISABLE_MASK = HALF_DEMO_REQUIRED_MOTOR_DISABLE_MASK
-EXPECTED_HARDWARE_JOINTS = (
-    "waist_y_joint", "waist_x_joint", "waist_z_joint",
-    "l_hip_y_joint", "r_hip_y_joint",
-    "l_shoulder_y_joint", "l_shoulder_x_joint", "l_shoulder_z_joint",
-    "l_elbow_y_joint", "l_wrist_x_joint", "l_wrist_y_joint", "l_wrist_z_joint",
-    "r_shoulder_y_joint", "r_shoulder_x_joint", "r_shoulder_z_joint",
-    "r_elbow_y_joint", "r_wrist_x_joint", "r_wrist_y_joint", "r_wrist_z_joint",
-)
+EXPECTED_HARDWARE_JOINTS = ELF3_ARM_JOINTS.names
 FEEDBACK_TIMEOUT_SEC = 0.2
 STARTUP_FEEDBACK_FRAMES = 3
 TRACKING_ERROR_RAD = 0.8
@@ -41,7 +36,7 @@ class MotorSafetyFault(ValueError):
 class HardwareMotorGuard:
     def __init__(self) -> None:
         configured_names = tuple(
-            name for index, name in enumerate(ELF3_POLICY_JOINTS.names)
+            name for index, name in enumerate(ELF3_RESET_JOINTS.names)
             if not EXPECTED_MOTOR_DISABLE_MASK & (1 << index)
         )
         if (
@@ -50,7 +45,7 @@ class HardwareMotorGuard:
             or set(ELF3_CONNECTED_POSITION_LIMITS) != set(EXPECTED_HARDWARE_JOINTS)
             or set(ELF3_CONNECTED_TORQUE_LIMITS) != set(EXPECTED_HARDWARE_JOINTS)
         ):
-            raise MotorSafetyFault("half-body motor mask, layout, or limits differ from the verified 19-joint configuration")
+            raise MotorSafetyFault("half-body motor mask, layout, or limits do not match the arm configuration")
         self.names = EXPECTED_HARDWARE_JOINTS
         self._last_seen = {name: None for name in self.names}
         self._position = {name: 0.0 for name in self.names}
@@ -96,9 +91,13 @@ class HardwareMotorGuard:
             self._last_seen[name] = now
             self._position[name] = positions[index]
         complete = actual == self.names
-        self._feedback_frames = self._feedback_frames + 1 if complete else 0
         if complete:
+            if self._last_full_frame_at is None or now - self._last_full_frame_at > FEEDBACK_TIMEOUT_SEC:
+                self._feedback_frames = 0
+            self._feedback_frames = min(STARTUP_FEEDBACK_FRAMES, self._feedback_frames + 1)
             self._last_full_frame_at = now
+        else:
+            self._feedback_frames = 0
         return complete
 
     def invalidate_feedback(self) -> None:
@@ -135,7 +134,7 @@ class HardwareMotorGuard:
             self._last_full_frame_at is None
             or now - self._last_full_frame_at > FEEDBACK_TIMEOUT_SEC
         ):
-            raise MotorSafetyFault("complete 19-joint feedback frame is stale")
+            raise MotorSafetyFault(f"complete {len(self.names)}-joint feedback frame is stale")
 
     def check_command(
         self,
@@ -151,7 +150,7 @@ class HardwareMotorGuard:
     ) -> None:
         self.check_feedback(now)
         if tuple(names) != self.names:
-            raise MotorSafetyFault("final motor command must contain the expected 19 joints")
+            raise MotorSafetyFault(f"final motor command must contain the expected {len(self.names)} joints")
         validated = {
             field: self._values(field, values, len(self.names))
             for field, values in (
@@ -162,8 +161,13 @@ class HardwareMotorGuard:
                 ("kd", kd),
             )
         }
+        position_limits = ELF3_CONNECTED_POSITION_LIMITS
+        if not track_position and all(
+            not any(validated[field]) for field in ("kp", "kd", "velocity", "torque")
+        ):
+            position_limits = ELF3_ZERO_TORQUE_POSITION_LIMITS
         for index, name in enumerate(self.names):
-            lower, upper = ELF3_CONNECTED_POSITION_LIMITS[name]
+            lower, upper = position_limits[name]
             target = validated["position"][index]
             if not lower - 1e-5 <= target <= upper + 1e-5:
                 raise MotorSafetyFault(f"{name} position command exceeds software limit")

@@ -15,13 +15,8 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PAIRS = (
     (
         REPOSITORY_ROOT
-        / "src/bxi_example_py_elf3/data/mujoco_simulation/elf3.xml",
-        REPOSITORY_ROOT / "resources/elf3_dof31/urdf/elf3.urdf",
-    ),
-    (
-        REPOSITORY_ROOT
-        / "src/bxi_example_py_elf3/data/mujoco_simulation/elf3_hand.xml",
-        REPOSITORY_ROOT / "resources/elf3_dof31_hand/urdf/elf3.urdf",
+        / "src/bxi_example_py_elf3/data/mujoco_simulation/elf3_half.xml",
+        REPOSITORY_ROOT / "resources/elf3_half/urdf/elf3_half.urdf",
     ),
 )
 

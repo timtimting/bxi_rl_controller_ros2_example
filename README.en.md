@@ -64,15 +64,24 @@ For adding remote controllers or input controllers, robot business states, state
 
 ```bash
 sudo install -m 0755 ./script/bxi-battle-dragon-link /usr/local/bin/bxi-battle-dragon-link
+sudo install -m 0755 ./script/bxi-imu-link /usr/local/bin/bxi-imu-link
+sudo install -m 0644 ./script/bxi-imu-link.service /etc/systemd/system/
 ```
 
-4. Copy the udev rule and reload udev:
+4. Install the separate IMU, battery and remote-controller udev rules, then reload udev. If `/etc/udev/rules.d/bxi-dev.rules` is installed, back it up and move it out of the rules directory first:
 
 ```bash
-sudo cp ./script/bxi-dev.rules /etc/udev/rules.d/
+sudo install -m 0644 ./script/udev/70-bxi-*.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
+sudo udevadm trigger --subsystem-match=tty --action=add
+sudo udevadm trigger --subsystem-match=input --action=add
+sudo udevadm settle --timeout=20
+sudo systemctl daemon-reload
+sudo systemctl enable bxi-imu-link.service
+sudo systemctl restart bxi-imu-link.service
 ```
+
+IMUs match by USB VID/PID on any architecture and USB port and share `/dev/ttyIMU`. The boot service scans existing devices; udev updates the mapping on add, change and remove events while retaining a valid target. Battery rules retain their architecture and port restrictions. Alternatively, run `bash script/deploy_device_links.sh` to install these files and enable the IMU boot scan.
 
 After reconnecting the Battle Dragon controller, `/dev/input/jsBattleDragon` should be available. For local debugging only, you can temporarily change `sources.gamepad.device` in `src/remote_controller/config/xbox_default.yaml` to the current system device, such as `/dev/input/js0`.
 
@@ -102,13 +111,13 @@ source /opt/bxi/bxi_ros2_pkg/setup.bash
 ```
 
 2. In the `bxi_rl_controller_ros2_example` directory, run `bash build.sh` to compile all sources in `./src`. After compilation, run `source ./install/setup.bash` to activate the current package environment.
-3. Run the half-body demo controller:
+3. Run the whole-body control policy:
 
 ```bash
-ros2 launch bxi_example_py_elf3 example_demo.launch.py
+ros2 launch bxi_example_py_elf3 example_launch_demo.py
 ```
 
-This starts the half-body simulation with head joints and the demo controller.
+This starts the simulation environment and the learning-based controller program.
 
 4. Start the keyboard control node:
 
@@ -134,13 +143,13 @@ source /opt/bxi/bxi_ros2_pkg/setup.bash
 ```
 
 2. In the `bxi_rl_controller_ros2_example` directory, run `bash build.sh` to compile all sources in `./src`. After compilation, run `source ./install/setup.bash` to activate the current package environment.
-3. Run the half-body demo controller:
+3. Run the whole-body control policy:
 
 ```bash
-ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py
+ros2 launch bxi_example_py_elf3 example_launch_demo_hw.py
 ```
 
-This starts the robot hardware and the half-body demo controller.
+This starts the robot hardware and the control policy.
 
 ### Tips for Running a Control Program
 

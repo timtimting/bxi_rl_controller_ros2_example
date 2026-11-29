@@ -2,8 +2,6 @@
 
 [English](./README.en.md)
 
-[ELF3 半身演示操作说明](./README.half_demo.zh-CN.md)
-
 ## 项目概览
 
 本仓库提供 BXI 机器人控制器开发示例框架，包含：
@@ -66,15 +64,24 @@ USD 或 XML 格式请参考：[unofficial models](https://github.com/MelodyAI/Ti
 
 ```bash
 sudo install -m 0755 ./script/bxi-battle-dragon-link /usr/local/bin/bxi-battle-dragon-link
+sudo install -m 0755 ./script/bxi-imu-link /usr/local/bin/bxi-imu-link
+sudo install -m 0644 ./script/bxi-imu-link.service /etc/systemd/system/
 ```
 
-4. 复制 udev 规则，并重新加载规则：
+4. 安装 IMU、BAT 和遥控器三份 udev 规则，并重新加载。若已安装旧版 `/etc/udev/rules.d/bxi-dev.rules`，请先备份并移出该目录，避免与新规则同时生效：
 
 ```bash
-sudo cp ./script/bxi-dev.rules /etc/udev/rules.d/
+sudo install -m 0644 ./script/udev/70-bxi-*.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
+sudo udevadm trigger --subsystem-match=tty --action=add
+sudo udevadm trigger --subsystem-match=input --action=add
+sudo udevadm settle --timeout=20
+sudo systemctl daemon-reload
+sudo systemctl enable bxi-imu-link.service
+sudo systemctl restart bxi-imu-link.service
 ```
+
+IMU 按 USB VID/PID 匹配，不区分架构或物理 USB 口，统一映射为 `/dev/ttyIMU`。开机服务扫描已有设备，udev 在插拔或 change 事件时更新映射；已有有效映射会保留。BAT 继续使用原有架构和端口限制。也可运行 `bash script/deploy_device_links.sh` 一次安装上述文件并启用 IMU 开机扫描。
 
 重新插拔 Battle Dragon 手柄后，应能看到 `/dev/input/jsBattleDragon`。如果只是本地调试，也可以临时将 `src/remote_controller/config/xbox_default.yaml` 中的 `sources.gamepad.device` 改成当前系统对应的 `/dev/input/js0`。
 
@@ -86,6 +93,16 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ros_elf_launch.service
 sudo systemctl status ros_elf_launch.service
 ```
+
+部署相关文件的用途见 [`script/README.md`](script/README.md)。
+
+### 源码发布包
+
+`main` 的 AMD64 发布流程在编译成功后，用 `git archive` 打包当前提交的源码，
+不包含 `.git` 或未跟踪的构建产物。压缩包顶层目录为 `bxi_rl_controller_ros2_example/`。
+CI 复用现有 SSH Secrets，将固定文件名上传到
+`${DEPLOY_PATH}/bxi_rl_controller_ros2_example/bxi_ws/`，覆盖旧源码包。
+下载地址：[bxi_rl_controller_ros2_example.tar.gz](https://download.bxirobotics.cn/d/ELF3/bxi_rl_controller_ros2_example/bxi_ws/bxi_rl_controller_ros2_example.tar.gz)。
 
 ### RK3588 / RKNN 发布包
 
@@ -132,13 +149,13 @@ source /opt/bxi/bxi_ros2_pkg/setup.bash
 ```
 
 2. 在 `bxi_rl_controller_ros2_example` 目录中运行 `bash build.sh`，编译 `./src` 目录下的所有源码。若当前系统是 RK3588/aarch64，脚本会先检查每个 ONNX 的 RKNN 和构建契约；缺失时自动检查或安装匹配的 `rknn-toolkit2==2.3.2`，再生成 RKNN。编译完成后运行 `source ./install/setup.bash` 激活当前包环境。
-3. 运行半身演示控制程序：
+3. 运行全身控制策略：
 
 ```bash
-ros2 launch bxi_example_py_elf3 example_demo.launch.py
+ros2 launch bxi_example_py_elf3 example_launch_demo.py
 ```
 
-该命令会启动保留头部关节的半身仿真和演示控制程序。
+该命令会启动仿真环境和基于学习的控制程序。
 
 4. 启动键盘控制节点：
 
@@ -164,13 +181,13 @@ source /opt/bxi/bxi_ros2_pkg/setup.bash
 ```
 
 2. 在 `bxi_rl_controller_ros2_example` 目录中运行 `bash build.sh`，编译 `./src` 目录下的所有源码。若当前系统是 RK3588/aarch64，脚本会先检查每个 ONNX 的 RKNN 和构建契约；缺失时自动检查或安装匹配的 `rknn-toolkit2==2.3.2`，再生成 RKNN。编译完成后运行 `source ./install/setup.bash` 激活当前包环境。
-3. 运行半身演示控制程序：
+3. 运行全身控制策略：
 
 ```bash
-ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py
+ros2 launch bxi_example_py_elf3 example_launch_demo_hw.py
 ```
 
-该命令会启动机器人硬件和半身演示控制程序。
+该命令会启动机器人硬件和控制策略。
 
 如果已经使用 `bxi_robot_config_tool` 生成 `/opt/bxi/robot_config.yaml`，硬件 launch 会自动读取该文件；文件不存在时继续使用内置默认值。也可以手动指定：
 
@@ -187,6 +204,20 @@ ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py \
 1. 话题中的控制命令必须按照指定关节顺序发送。关节顺序请参考 `src/bxi_example_py_elf3` 中的示例。
 2. 仿真环境和硬件机器人都有失控保护。如果控制命令丢失超过 100 ms，保护会被触发，电机将失能，系统必须重新初始化后才能继续使用。
 3. 遥控器默认设备为 `/dev/input/jsBattleDragon`。如果 udev 规则尚未配置，或调试时只想使用系统当前识别到的手柄设备，可将配置中的设备路径临时改为 `/dev/input/js0`。
+
+IMU 停机告警与接收断档排查见 [有序停机与 IMU 接收诊断](src/remote_controller/README.md#有序停机与-imu-接收诊断)。App/API 和遥控器应共用有序停机入口，不能先撤销 IMU 再停止控制器。
+
+### 控制性能与整机 CPU 统计
+
+`control_runtime` 的性能日志采用以下口径（硬件与仿真共用）：
+
+- 仅调度唤醒延迟超出 `deadline_tolerance_sec` 时不再打印 warning，但仍计入 INFO 性能汇总的时序异常次数和 P99 唤醒延迟。真正的周期完成截止超限仍打印节流后的 warning；IMU 等安全告警不受影响。
+- 维护线程按 `maintenance_hz` 读取 `/proc/stat` 的整机累计 CPU 计数；当前示例配置为 5 Hz，即约每 200 ms 采样一次。不新增线程、子进程或第三方依赖，控制周期不读取文件。
+- 按 `statistics_interval_sec` 输出统计窗口内的整机 CPU **最低、最高、平均**占用率；当前示例配置为 60 秒。最低和最高是各采样区间的平均占用率极值，并非瞬时峰值；平均值按 CPU 时间增量加权。
+- 数值是全部 CPU 核心合计后归一化的 0–100%，不是控制进程占用率，也不是各核心占用率之和。idle 和 iowait 不计为忙碌时间，不重复计算 guest 时间。
+- 首次采样只建立基线；读取失败或计数异常不会中断控制。日志同时列出有效/无效采样次数，无有效区间时显示“不可用”，不伪装成 0%。
+
+例如，性能汇总末尾会追加：`整机CPU占用率：最低12.50%，最高47.20%，平均23.10%（有效采样300次，无效采样0次）。`
 
 ### 启动流程
 
