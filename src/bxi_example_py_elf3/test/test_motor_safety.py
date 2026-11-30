@@ -117,6 +117,16 @@ def test_partial_frames_cannot_mask_stale_full_frame():
         guard.check_feedback(1.22)
 
 
+def test_startup_recounts_complete_frames_after_feedback_gap():
+    guard = ready_guard()
+    feedback(guard, 1.21)
+    assert not guard.startup_ready(1.21)
+    feedback(guard, 1.22)
+    assert not guard.startup_ready(1.22)
+    feedback(guard, 1.23)
+    assert guard.startup_ready(1.23)
+
+
 def test_bad_feedback_and_persistent_tracking_error():
     guard = ready_guard()
     with pytest.raises(MotorSafetyFault, match="non-finite"):
@@ -163,6 +173,8 @@ def test_hardware_startup_does_not_reset_without_verified_mask(monkeypatch):
 
     resets = []
     platform = SimpleNamespace(
+        _shutting_down=Event(),
+        context=SimpleNamespace(ok=lambda: True),
         imu_required=True,
         _imu_received=True,
         _motor_guard=HardwareMotorGuard(),
@@ -210,6 +222,8 @@ def test_invalid_override_never_reaches_hardware(monkeypatch):
     )
     messages, transitions, errors = [], [], []
     platform = SimpleNamespace(
+        _shutting_down=Event(),
+        context=SimpleNamespace(ok=lambda: True),
         _motor_guard=guard,
         _motor_override=SimpleNamespace(apply=lambda *_args, **_kwargs: bad_frame),
         motor_override_allow_in_zero_torque=False,
@@ -275,6 +289,7 @@ def test_reset_rechecks_feedback_after_service_wait(monkeypatch):
     guard = ready_guard(now=1.0)
     calls = []
     platform = SimpleNamespace(
+        context=SimpleNamespace(ok=lambda: True),
         _motor_guard=guard, _motor_mask_last_verified_at=1.0,
         lock_in=Lock(), _shutting_down=Event(),
         rest_srv=SimpleNamespace(

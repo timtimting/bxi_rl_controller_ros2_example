@@ -96,9 +96,13 @@ class HardwareMotorGuard:
             self._last_seen[name] = now
             self._position[name] = positions[index]
         complete = actual == self.names
-        self._feedback_frames = self._feedback_frames + 1 if complete else 0
         if complete:
+            if self._last_full_frame_at is None or now - self._last_full_frame_at > FEEDBACK_TIMEOUT_SEC:
+                self._feedback_frames = 0
+            self._feedback_frames = min(STARTUP_FEEDBACK_FRAMES, self._feedback_frames + 1)
             self._last_full_frame_at = now
+        else:
+            self._feedback_frames = 0
         return complete
 
     def invalidate_feedback(self) -> None:

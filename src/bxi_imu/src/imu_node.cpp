@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -36,6 +37,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include "bxi_imu/imu_backend.hpp"
+#include "bxi_imu/device_setup.hpp"
 #include "bxi_imu/probe.hpp"
 #include "bxi_imu/sample_freshness.hpp"
 
@@ -48,7 +50,7 @@ public:
   explicit ImuNode(const rclcpp::NodeOptions & options)
   : Node("imu_node", options)
   {
-    driver_ = declare_parameter<std::string>("driver", "hipnuc");
+    driver_ = declare_parameter<std::string>("driver", "auto");
     port_ = declare_parameter<std::string>("port", "/dev/ttyIMU");
     baudrate_ = declare_parameter<int>("baudrate", 921600);
     frame_id_ = declare_parameter<std::string>("frame_id", "imu_link");
@@ -89,8 +91,7 @@ public:
       "imu_candidates",
       std::vector<std::string>{
         "hipnuc|/dev/ttyIMU|921600|identity|500.0|2.5",
-        "yesense|/dev/ttyIMU|921600|-y,x,z|200.0|2.5",
-        "yesense|/dev/ttyIMU_YESENSE_1|921600|-y,x,z|200.0|2.5"});
+        "yesense|/dev/ttyIMU|921600|-y,x,z|200.0|2.5"});
 
     if (probe_timeout_ms_ < 100 || probe_min_frames_ < 2) {
       RCLCPP_ERROR(get_logger(), "invalid IMU probe settings: timeout_ms=%d min_frames=%d",
@@ -119,6 +120,15 @@ public:
     if (driver_ == "auto" || port_ == "auto") {
       select_backend_from_candidates();
     } else {
+      if (driver_ == "hipnuc" || driver_ == "yesense") {
+        try {
+          prepare_imu_device(port_, driver_, get_logger());
+          baudrate_ = 921600;
+        } catch (const std::exception & error) {
+          RCLCPP_ERROR(get_logger(), "IMU setup failed: %s", error.what());
+          return;
+        }
+      }
       for (const auto & entry : imu_candidates_) {
         CandidateConfig candidate_config;
         if (parse_candidate(entry, candidate_config) &&
@@ -139,6 +149,8 @@ public:
         driver_.c_str(), port_.c_str());
       return;
     }
+    if (driver_ == "hipnuc") {imu_frequency_hz_ = 500.0;}
+    if (driver_ == "yesense") {imu_frequency_hz_ = 200.0;}
     apply_record_enabled_override();
     if (!std::isfinite(quaternion_norm_tolerance_) ||
       quaternion_norm_tolerance_ < 0.0 || quaternion_norm_tolerance_ >= 1.0)
@@ -150,6 +162,7 @@ public:
       quaternion_norm_tolerance_ = 0.1;
     }
     sanitize_timing_parameters();
+    configure_axis_mapping();
     imu_pub_ = create_publisher<sensor_msgs::msg::Imu>(imu_topic_, rclcpp::SensorDataQoS());
     euler_pub_ = create_publisher<geometry_msgs::msg::Vector3Stamped>(
       euler_topic_,
@@ -397,6 +410,7 @@ private:
     });
 
     int attempted = 0;
+    std::map<std::string, std::string> prepared_ports;
     for (const auto & candidate_config : candidates) {
       if ((driver_ != "auto" && driver_ != candidate_config.driver) ||
         (port_ != "auto" && port_ != candidate_config.port))
@@ -411,8 +425,18 @@ private:
         candidate_config.priority, probe_timeout_ms_, probe_min_frames_);
 
       try {
+        if (candidate_config.driver == "hipnuc" || candidate_config.driver == "yesense") {
+          auto prepared = prepared_ports.emplace(candidate_config.port, "");
+          if (prepared.second) {
+            prepared.first->second = prepare_imu_device(
+              candidate_config.port, driver_, get_logger());
+          }
+          if (prepared.first->second != candidate_config.driver) {continue;}
+        }
+        const int candidate_baud = candidate_config.driver == "hipnuc" ||
+          candidate_config.driver == "yesense" ? 921600 : candidate_config.baudrate;
         auto candidate = create_backend(
-          candidate_config.driver, candidate_config.port, candidate_config.baudrate, get_logger());
+          candidate_config.driver, candidate_config.port, candidate_baud, get_logger());
         if (!candidate) {
           RCLCPP_WARN(get_logger(), "IMU probe failed: driver=%s port=%s reason=module_unavailable",
             candidate_config.driver.c_str(), candidate_config.port.c_str());
@@ -443,7 +467,7 @@ private:
         }
         driver_ = candidate_config.driver;
         port_ = candidate_config.port;
-        baudrate_ = candidate_config.baudrate;
+        baudrate_ = candidate_baud;
         apply_candidate_config(candidate_config);
         backend_ = std::move(candidate);
         RCLCPP_INFO(get_logger(),
@@ -464,8 +488,10 @@ private:
   {
     while (rclcpp::ok() && running_) {
       ImuSample sample;
-      if (!backend_->read(sample)) {
-        check_imu_timeout(false);
+      const bool sample_received = backend_->read(sample);
+      const auto received_at = std::chrono::steady_clock::now();
+      if (!sample_received) {
+        check_imu_timeout(false, received_at);
         if (!running_ || !rclcpp::ok()) {
           return;
         }
@@ -484,13 +510,11 @@ private:
       const bool quaternion_valid = valid_quaternion(sample.imu.orientation);
       const auto freshness = freshness_.observe(
         sample.device_tick, sample.device_tick_period_us, sample.device_tick_modulus,
-        sample.device_tick_kind, std::chrono::steady_clock::now(),
-        imu_freshness_lag_limit_ms_);
+        sample.device_tick_kind, received_at, imu_freshness_lag_limit_ms_);
       const auto frame_freshness = frame_freshness_.observe(
         sample.device_frame_id ?
         std::optional<std::uint64_t>(*sample.device_frame_id) : std::nullopt,
-        0, std::uint64_t{1} << 16, 4, std::chrono::steady_clock::now(),
-        imu_freshness_lag_limit_ms_);
+        0, std::uint64_t{1} << 16, 4, received_at, imu_freshness_lag_limit_ms_);
       const bool suspicious = freshness.status == FreshnessStatus::repeated ||
         freshness.status == FreshnessStatus::reversed ||
         freshness.status == FreshnessStatus::lagging ||
@@ -499,7 +523,7 @@ private:
       if (suspicious) {
         ++suspicious_frame_count_;
         RCLCPP_WARN_THROTTLE(
-          get_logger(), *get_clock(), 5000,
+          get_logger(), diagnostic_clock_, 5000,
           "IMU device freshness: tick_status=%s frame_status=%s tick=%llu kind=%u "
           "relative_lag=%.1f ms "
           "(not absolute sample age), count=%llu mode=%s",
@@ -515,19 +539,19 @@ private:
         freshness.status == FreshnessStatus::reversed ||
         freshness.status == FreshnessStatus::lagging);
       record_sample(
-        sample, freshness, frame_freshness, quaternion_valid,
+        sample, received_at, freshness, frame_freshness, quaternion_valid,
         !quaternion_valid ? "invalid_quaternion" :
         (freshness_rejected ? "device_freshness" : ""));
       if (freshness_rejected) {
-        check_imu_timeout(false);
+        check_imu_timeout(false, received_at);
         continue;
       }
-      check_imu_timeout(true);
+      check_imu_timeout(true, received_at);
       if (!quaternion_valid) {
         ++invalid_quaternion_count_;
         const std::string dropped_count = std::to_string(invalid_quaternion_count_);
         RCLCPP_WARN_THROTTLE(
-          get_logger(), *get_clock(), 5000,
+          get_logger(), diagnostic_clock_, 5000,
           "dropping IMU frame with invalid quaternion: "
           "w=%.6f x=%.6f y=%.6f z=%.6f norm=%.6f "
           "(accepted range %.3f..%.3f), dropped=%s",
@@ -684,21 +708,21 @@ private:
   }
 
   void record_sample(
-    const ImuSample & sample, FreshnessResult freshness, FreshnessResult frame_freshness,
-    bool quaternion_valid, const char * drop_reason)
+    const ImuSample & sample, std::chrono::steady_clock::time_point received_at,
+    FreshnessResult freshness, FreshnessResult frame_freshness, bool quaternion_valid,
+    const char * drop_reason)
   {
     if (!imu_record_enabled_ || !recording_running_) {
       return;
     }
-    const auto now = std::chrono::steady_clock::now();
     const auto receive_time_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
     double arrival_gap_ms = 0.0;
     if (last_record_time_.has_value()) {
       arrival_gap_ms = std::chrono::duration<double, std::milli>(
-        now - *last_record_time_).count();
+        received_at - *last_record_time_).count();
     }
-    last_record_time_ = now;
+    last_record_time_ = received_at;
 
     bool queued = false;
     {
@@ -839,12 +863,12 @@ private:
     sample.pressure.header.frame_id = frame_id_;
   }
 
-  void transform_sample_to_robot_frame(ImuSample & sample) const
+  void configure_axis_mapping()
   {
-    const auto mapping = parse_axis_mapping(axis_mapping_);
-    if (!mapping.has_value()) {
+    mapping_ = parse_axis_mapping(axis_mapping_);
+    if (!mapping_) {
       if (axis_mapping_ != "identity") {
-        RCLCPP_WARN_ONCE(
+        RCLCPP_WARN(
           get_logger(),
           "unsupported axis_mapping='%s'; using identity mapping",
           axis_mapping_.c_str());
@@ -852,12 +876,25 @@ private:
       return;
     }
 
-    const auto rotate = [&mapping](double x, double y, double z) {
+    // Orientation uses the inverse coordinate transform on the right.
+    std::array<std::array<double, 3>, 3> inverse_matrix{};
+    for (std::size_t row = 0; row < 3; ++row) {
+      inverse_matrix[mapping_->indices[row]][row] = mapping_->signs[row];
+    }
+    mapping_quaternion_ = quaternion_from_matrix(inverse_matrix);
+  }
+
+  void transform_sample_to_robot_frame(ImuSample & sample) const
+  {
+    if (!mapping_) {
+      return;
+    }
+    const auto rotate = [this](double x, double y, double z) {
       const std::array<double, 3> input{x, y, z};
       return std::array<double, 3>{
-        mapping->signs[0] * input[mapping->indices[0]],
-        mapping->signs[1] * input[mapping->indices[1]],
-        mapping->signs[2] * input[mapping->indices[2]]};
+        mapping_->signs[0] * input[mapping_->indices[0]],
+        mapping_->signs[1] * input[mapping_->indices[1]],
+        mapping_->signs[2] * input[mapping_->indices[2]]};
     };
 
     const auto acceleration = rotate(
@@ -884,15 +921,8 @@ private:
     sample.magnetic.magnetic_field.y = magnetic[1];
     sample.magnetic.magnetic_field.z = magnetic[2];
 
-    // The orientation uses the inverse coordinate transform on the right,
-    // matching the convention used by the existing fixed-axis mapping.
-    std::array<std::array<double, 3>, 3> inverse_matrix{};
-    for (std::size_t row = 0; row < 3; ++row) {
-      inverse_matrix[mapping->indices[row]][row] = mapping->signs[row];
-    }
-    const auto mapping_quaternion = quaternion_from_matrix(inverse_matrix);
     sample.imu.orientation = multiply_quaternions(
-      sample.imu.orientation, mapping_quaternion);
+      sample.imu.orientation, mapping_quaternion_);
 
       // Recompute Euler angles from the transformed quaternion. Roll, pitch,
       // and yaw cannot be remapped by simply swapping their three components.
@@ -1034,13 +1064,13 @@ private:
     return expected_period_ms() * imu_timeout_multiplier_;
   }
 
-  void check_imu_timeout(bool sample_received)
+  void check_imu_timeout(
+    bool sample_received, std::chrono::steady_clock::time_point now)
   {
     if (imu_frequency_hz_ <= 0.0 || imu_timeout_multiplier_ < 1.0) {
       return;
     }
 
-    const auto now = std::chrono::steady_clock::now();
     if (sample_received) {
       if (last_sample_time_.has_value()) {
         const double gap_ms = std::chrono::duration<double, std::milli>(
@@ -1107,10 +1137,13 @@ private:
   std::string temperature_topic_;
   std::string pressure_topic_;
   std::string axis_mapping_;
+  std::optional<AxisMapping> mapping_;
+  geometry_msgs::msg::Quaternion mapping_quaternion_;
   double imu_frequency_hz_{200.0};
   double imu_timeout_multiplier_{1.5};
   std::string imu_freshness_mode_{"observe"};
   double imu_freshness_lag_limit_ms_{100.0};
+  rclcpp::Clock diagnostic_clock_{RCL_STEADY_TIME};
   SampleFreshness freshness_;
   SampleFreshness frame_freshness_;
   std::uint64_t suspicious_frame_count_{0};

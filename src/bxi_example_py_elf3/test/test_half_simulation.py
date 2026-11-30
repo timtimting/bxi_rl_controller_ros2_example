@@ -1,5 +1,5 @@
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 import time
 from types import SimpleNamespace
 from xml.etree import ElementTree
@@ -73,7 +73,7 @@ def test_head_motor_commands_are_simulation_only(monkeypatch):
     assert ElementTree.parse(XML_PATH).getroot().get("model") == bxi_example_demo.robot_name
 
     names = ELF3_POLICY_JOINTS.names + ("head_z_joint", "head_y_joint")
-    positions = np.zeros(len(names), dtype=np.float32)
+    positions = np.linspace(-0.01, 0.01, len(names), dtype=np.float32)
     frame = SimpleNamespace(
         layout=JointLayout.create(names),
         qpos=positions,
@@ -84,6 +84,8 @@ def test_head_motor_commands_are_simulation_only(monkeypatch):
     )
     messages = []
     platform = SimpleNamespace(
+        _shutting_down=Event(),
+        context=SimpleNamespace(ok=lambda: True),
         topic_prefix="simulation/",
         runtime=SimpleNamespace(
             framework=SimpleNamespace(
@@ -102,8 +104,13 @@ def test_head_motor_commands_are_simulation_only(monkeypatch):
 
     bxi_example_demo.BxiExample.publish_motor_frame(platform, frame)
     assert tuple(messages[-1].actuators_name) == EXPECTED_JOINTS
+    for field in ("pos", "vel", "torque", "kp", "kd"):
+        np.testing.assert_array_equal(
+            getattr(messages[-1], field), positions[[names.index(name) for name in EXPECTED_JOINTS]]
+        )
 
     platform.topic_prefix = "hardware/"
+    positions[:] = np.linspace(0.001, 0.031, len(names), dtype=np.float32)
     from bxi_example_py_elf3.motor_safety import HardwareMotorGuard
 
     platform._motor_guard = HardwareMotorGuard()
@@ -115,5 +122,36 @@ def test_head_motor_commands_are_simulation_only(monkeypatch):
         [0.0] * 19,
         now=time.monotonic(),
     )
+    def publish_checked(msg):
+        assert platform.lock_in.locked()
+        messages.append(msg)
+
+    platform.act_pub.publish = publish_checked
     bxi_example_demo.BxiExample.publish_motor_frame(platform, frame)
+    assert len(messages) == 2
     assert tuple(messages[-1].actuators_name) == EXPECTED_JOINTS[:-2]
+    for field in ("pos", "vel", "torque", "kp", "kd"):
+        np.testing.assert_array_equal(
+            getattr(messages[-1], field), positions[[names.index(name) for name in EXPECTED_JOINTS[:-2]]]
+        )
+
+
+def test_half_simulation_reset_preserves_waist_hips_and_head(monkeypatch):
+    pytest.importorskip("rclpy")
+    pytest.importorskip("communication.srv")
+    from bxi_example_py_elf3.framework.platform import cpu_affinity
+
+    monkeypatch.setattr(cpu_affinity, "bootstrap_process_scheduling", lambda: None)
+    from bxi_example_py_elf3.bxi_example_demo import BxiExample
+
+    requests = []
+    platform = SimpleNamespace(
+        _shutting_down=Event(), context=SimpleNamespace(ok=lambda: True),
+        sim_rest_srv=SimpleNamespace(
+            wait_for_service=lambda **_: True, call_async=requests.append,
+        ),
+    )
+    BxiExample.sim_robot_reset(platform)
+    assert len(requests) == 1
+    assert tuple(requests[0].joint_state.name) == EXPECTED_JOINTS
+    assert len(requests[0].joint_state.position) == 21

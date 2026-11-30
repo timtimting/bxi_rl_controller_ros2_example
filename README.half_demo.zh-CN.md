@@ -1,6 +1,8 @@
 # ELF3 半身演示
 
-本文档对应 `test_half` 分支的 `com.bxi.basic_actions` 与 `com.bxi.half_demo` 两个 Mod，包含零力矩、初始姿态、零位、鼓掌、悬挂跑步、半身行程和 IMU 失联保护。跑步使用录制轨迹，行程测试依次检查双臂、左右髋 `y` 和腰部；下半身不使用学习模型控制。
+本分支现名为 `half_body_19dof`，原名 `test_half` 暂时保留为远程兼容入口；新增部署使用新分支名。
+
+本文档对应 `half_body_19dof` 分支的 `com.bxi.basic_actions` 与 `com.bxi.half_demo` 两个 Mod，包含零力矩、初始姿态、零位、鼓掌、悬挂跑步、半身行程和 IMU 失联保护。跑步使用录制轨迹，行程测试依次检查双臂、左右髋 `y` 和腰部；下半身不使用学习模型控制。
 
 ## 关节与模型
 
@@ -67,6 +69,10 @@ ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py
 硬件 launch 默认读取 `/opt/bxi/robot_config.yaml`，同时启动相机、`hardware_elf3` 和控制节点。可以通过 `robot_config_file:=...`、`enable_imu:=...`、`motor_disable_mask:=...` 覆盖启动参数；不要在未确认接线和安全条件前放开默认禁用位。若 `ros_elf_launch.service` 已启动遥控器，不要再开第二个遥控器实例。
 
 此演示固定要求最终电机禁用掩码为 `0x60007DF0`，不接受通过启动参数放开更多电机。控制节点还会查询 `/hardware_elf3` 的 `hardware_config/motor_disable` 参数；读不到或不匹配时不执行 reset，不进入有力矩控制。运行中每 2 秒复核，超过 5 秒未能复核或掩码变化会锁定零力矩。首次控制前需连续收到 3 帧完整、有序且数值有效的 19 关节反馈。
+
+## IMU 接收保护与时间戳
+
+实机默认在连续 1 秒未收到有效 IMU 数据时锁存进入 IMU 保护状态；数据恢复不会自动解除。接收间隔、启动等待和诊断耗时使用单调时钟，NTP 调整系统时间不会直接改变这些间隔。ROS 消息头仍发送系统时间，时间戳倒退或年龄告警仅作诊断，不代替设备采样年龄或接收超时判断。
 
 ## 按键流程
 

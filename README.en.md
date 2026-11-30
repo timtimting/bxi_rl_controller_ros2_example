@@ -1,10 +1,12 @@
 # bxi_rl_controller_ros2_example
 
+Branch `half_body_19dof` was previously named `test_half`. The old remote branch name is retained for compatibility; new deployments use `half_body_19dof`.
+
 [Chinese](./README.md)
 
-## Available Joints on This Branch (test_half)
+## Available Joints on This Branch (half_body_19dof)
 
-The default hardware control scope of `test_half` is **19 joints: 3 waist joints, 1 hip-y joint on each side, and 7 joints on each arm**. The hardware demo requires a final motor-disable mask of `0x60007DF0`. The joint names are listed below; `l_` and `r_` refer to the robot's own left and right sides.
+The default hardware control scope of `half_body_19dof` is **19 joints: 3 waist joints, 1 hip-y joint on each side, and 7 joints on each arm**. The hardware demo requires a final motor-disable mask of `0x60007DF0`. The joint names are listed below; `l_` and `r_` refer to the robot's own left and right sides.
 
 | Body part | Joint count | Left or central joint names | Right joint names |
 | --- | --- | --- | --- |
@@ -84,15 +86,24 @@ For adding remote controllers or input controllers, robot business states, state
 
 ```bash
 sudo install -m 0755 ./script/bxi-battle-dragon-link /usr/local/bin/bxi-battle-dragon-link
+sudo install -m 0755 ./script/bxi-imu-link /usr/local/bin/bxi-imu-link
+sudo install -m 0644 ./script/bxi-imu-link.service /etc/systemd/system/
 ```
 
-4. Copy the udev rule and reload udev:
+4. Install the separate IMU, battery and remote-controller udev rules, then reload udev. If `/etc/udev/rules.d/bxi-dev.rules` is installed, back it up and move it out of the rules directory first:
 
 ```bash
-sudo cp ./script/bxi-dev.rules /etc/udev/rules.d/
+sudo install -m 0644 ./script/udev/70-bxi-*.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
+sudo udevadm trigger --subsystem-match=tty --action=add
+sudo udevadm trigger --subsystem-match=input --action=add
+sudo udevadm settle --timeout=20
+sudo systemctl daemon-reload
+sudo systemctl enable bxi-imu-link.service
+sudo systemctl restart bxi-imu-link.service
 ```
+
+IMUs match by USB VID/PID on any architecture and USB port and share `/dev/ttyIMU`. The boot service scans existing devices; udev updates the mapping on add, change and remove events while retaining a valid target. Battery rules retain their architecture and port restrictions. Alternatively, run `bash script/deploy_device_links.sh` to install these files and enable the IMU boot scan.
 
 After reconnecting the Battle Dragon controller, `/dev/input/jsBattleDragon` should be available. For local debugging only, you can temporarily change `sources.gamepad.device` in `src/remote_controller/config/xbox_default.yaml` to the current system device, such as `/dev/input/js0`.
 
@@ -165,7 +176,7 @@ This starts the robot hardware and the half-body demo controller.
 ### Tips for Running a Control Program
 
 1. Control commands in the topic must be sent in the specified joint order. See the examples in `src/bxi_example_py_elf3` for the joint order.
-2. Both the simulation environment and the hardware robot have out-of-control protection. The protection is triggered if control commands are lost for more than 100 ms. Once triggered, the motors are disabled, and the system must be reinitialized before use.
+2. The hardware controller measures IMU receive gaps with a monotonic clock. By default, one second without valid IMU data latches the IMU protection state; receiving data again does not automatically clear it. ROS message timestamps continue to use system time. Timestamp diagnostics, joint-feedback checks and the hardware driver command watchdog are separate mechanisms with their own thresholds.
 3. The default remote controller device is `/dev/input/jsBattleDragon`. If the udev rule is not configured yet, or you only want to use the currently detected joystick device during debugging, temporarily change the configured device path to `/dev/input/js0`.
 
 ### Startup Process

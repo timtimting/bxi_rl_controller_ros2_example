@@ -1,12 +1,14 @@
 # bxi_rl_controller_ros2_example
 
+本分支现名为 `half_body_19dof`，原名 `test_half` 暂时保留为远程兼容入口；新增部署使用新分支名。
+
 [English](./README.en.md)
 
 [ELF3 半身演示操作说明](./README.half_demo.zh-CN.md)
 
-## 本分支可用关节（test_half）
+## 本分支可用关节（half_body_19dof）
 
-`test_half` 的默认实机控制范围为 **19 个关节：腰部 3 个、左右髋 y 各 1 个、左右手臂各 7 个**。硬件演示要求最终电机禁用掩码为 `0x60007DF0`，具体关节如下；`l_`、`r_` 分别表示机器人自身的左侧、右侧。
+`half_body_19dof` 的默认实机控制范围为 **19 个关节：腰部 3 个、左右髋 y 各 1 个、左右手臂各 7 个**。硬件演示要求最终电机禁用掩码为 `0x60007DF0`，具体关节如下；`l_`、`r_` 分别表示机器人自身的左侧、右侧。
 
 | 部位 | 关节数 | 左侧或中部关节名 | 右侧关节名 |
 | --- | --- | --- | --- |
@@ -86,15 +88,24 @@ USD 或 XML 格式请参考：[unofficial models](https://github.com/MelodyAI/Ti
 
 ```bash
 sudo install -m 0755 ./script/bxi-battle-dragon-link /usr/local/bin/bxi-battle-dragon-link
+sudo install -m 0755 ./script/bxi-imu-link /usr/local/bin/bxi-imu-link
+sudo install -m 0644 ./script/bxi-imu-link.service /etc/systemd/system/
 ```
 
-4. 复制 udev 规则，并重新加载规则：
+4. 安装 IMU、BAT 和遥控器三份 udev 规则，并重新加载。若已安装旧版 `/etc/udev/rules.d/bxi-dev.rules`，请先备份并移出该目录，避免与新规则同时生效：
 
 ```bash
-sudo cp ./script/bxi-dev.rules /etc/udev/rules.d/
+sudo install -m 0644 ./script/udev/70-bxi-*.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
+sudo udevadm trigger --subsystem-match=tty --action=add
+sudo udevadm trigger --subsystem-match=input --action=add
+sudo udevadm settle --timeout=20
+sudo systemctl daemon-reload
+sudo systemctl enable bxi-imu-link.service
+sudo systemctl restart bxi-imu-link.service
 ```
+
+IMU 按 USB VID/PID 匹配，不区分架构或物理 USB 口，统一映射为 `/dev/ttyIMU`。开机服务扫描已有设备，udev 在插拔或 change 事件时更新映射；已有有效映射会保留。BAT 继续使用原有架构和端口限制。也可运行 `bash script/deploy_device_links.sh` 一次安装上述文件并启用 IMU 开机扫描。
 
 重新插拔 Battle Dragon 手柄后，应能看到 `/dev/input/jsBattleDragon`。如果只是本地调试，也可以临时将 `src/remote_controller/config/xbox_default.yaml` 中的 `sources.gamepad.device` 改成当前系统对应的 `/dev/input/js0`。
 
@@ -106,6 +117,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ros_elf_launch.service
 sudo systemctl status ros_elf_launch.service
 ```
+
+部署相关文件的用途见 [`script/README.md`](script/README.md)。
 
 ### RK3588 / RKNN 发布包
 
@@ -205,7 +218,7 @@ ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py \
 ### 控制程序运行提示
 
 1. 话题中的控制命令必须按照指定关节顺序发送。关节顺序请参考 `src/bxi_example_py_elf3` 中的示例。
-2. 仿真环境和硬件机器人都有失控保护。如果控制命令丢失超过 100 ms，保护会被触发，电机将失能，系统必须重新初始化后才能继续使用。
+2. 实机控制节点使用单调时钟检查 IMU 接收间隔，默认连续 1 秒未收到有效 IMU 数据时锁存进入 IMU 保护状态，恢复数据后不自动退出。ROS 消息时间戳继续使用系统时间；时间戳诊断告警与接收超时保护分开处理。关节反馈检查和硬件驱动的命令超时保护是独立机制，不能共用上述门限。
 3. 遥控器默认设备为 `/dev/input/jsBattleDragon`。如果 udev 规则尚未配置，或调试时只想使用系统当前识别到的手柄设备，可将配置中的设备路径临时改为 `/dev/input/js0`。
 
 ### 启动流程
