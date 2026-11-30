@@ -91,3 +91,55 @@ def test_explicit_domain_arguments_are_rejected(domain):
     )
     assert result.returncode != 0
     assert not result.stdout
+
+
+@pytest.mark.parametrize("entrypoint", ["usr_pro.sh", "test_pro.sh"])
+@pytest.mark.parametrize("interface", ["function", "positional"])
+def test_package_preflight_supports_both_generator_interfaces(tmp_path, entrypoint, interface):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "robot_config.yaml").write_text("ros_domain_id: 38\n")
+    (scripts / "ros_elf_launch.service").write_text("[Service]\nEnvironment=ROS_DOMAIN_ID=XX\n")
+    generator = scripts / "generate_ros_config.sh"
+    if interface == "function":
+        generator.write_text(
+            "generate_ros_config() { printf 'Environment=ROS_DOMAIN_ID=38\\n'; }\n"
+            "[[ $# == 0 ]] || exit 2\n"
+            "generate_ros_config\n"
+        )
+    else:
+        generator.write_text(
+            "[[ $# == 2 && $1 == \"${0%/*}/ros_elf_launch.service\" && $2 == 38 ]] || exit 2\n"
+            "printf 'Environment=ROS_DOMAIN_ID=%s\\n' \"$2\"\n"
+        )
+    source = (SCRIPTS / entrypoint).read_text()
+    start = source.index("# 从包内生成的YAML取Domain")
+    block = source[start:source.index("SYSTEMD_UNIT_PATH=", start)]
+    result = subprocess.run(
+        ["bash", "-euc", 'scripts="$1"; stage="$2"; ' + block,
+         "preflight", str(scripts), str(stage)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (stage / "ros-elf-preflight.service").read_text() == "Environment=ROS_DOMAIN_ID=38\n"
+
+
+@pytest.mark.parametrize("entrypoint", ["usr_pro.sh", "test_pro.sh"])
+def test_package_preflight_rejects_domain_mismatch(tmp_path, entrypoint):
+    (tmp_path / "robot_config.yaml").write_text("ros_domain_id: 38\n")
+    (tmp_path / "generate_ros_config.sh").write_text(
+        "generate_ros_config() { printf 'Environment=ROS_DOMAIN_ID=39\\n'; }\n"
+        "generate_ros_config\n"
+    )
+    source = (SCRIPTS / entrypoint).read_text()
+    start = source.index("# 从包内生成的YAML取Domain")
+    block = source[start:source.index("SYSTEMD_UNIT_PATH=", start)]
+    result = subprocess.run(
+        ["bash", "-euc", 'scripts="$1"; stage="$1"; ' + block,
+         "preflight", str(tmp_path)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "ROS_DOMAIN_ID differ" in result.stderr

@@ -2,8 +2,8 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `usr_pro.sh` | 部署半身分支的正式源码包。 |
-| `test_pro.sh` | 部署半身分支的测试源码包。 |
+| `usr_pro.sh` | 部署双臂分支的正式源码包。 |
+| `test_pro.sh` | 部署双臂分支的测试源码包。 |
 | `download_imu_tool.sh` | 按 Linux x86_64／ARM64 下载 IMU 配置工具，校验 ELF 架构后保存为 `imu-tool`。 |
 | `generate_robot_config.sh` | 生成机器人配置；默认无头，参数 `1` 为有头，覆盖 `/opt/bxi/robot_config.yaml`。 |
 | `generate_ros_config.sh` | 无参数按主机名计算 domain，读取同目录模板并输出服务配置；集中提供编号解析和计算逻辑。 |
@@ -25,7 +25,7 @@ cd script
 ./deploy_autostart.sh
 ```
 
-Domain规则只定义在 `generate_ros_config.sh`，机器人YAML生成器通过 `source` 复用其 `load_ros_identity`，部署入口下载源码包后复用其 `generate_ros_config`；自启动模块无参数执行它。统一按 `(设备编号 + 201) % 202 + 31` 计算 ROS domain，
+Domain规则只定义在 `generate_ros_config.sh`，机器人YAML生成器通过 `source` 复用其 `load_ros_identity`，部署入口下载源码包后，从生成的 YAML 读取 Domain，并兼容无参数函数式与带模板/Domain 参数的两种服务生成器接口；随后核对服务与 YAML 的 ROS_DOMAIN_ID 一致。自启动模块无参数执行本分支的生成器。统一按 `(设备编号 + 201) % 202 + 31` 计算 ROS domain，
 在 `31～232` 循环，例如 `01→31`、`05→35`、`124→154`、`202→232`、`203→31`、`255→83`。
 `generate_ros_config.sh` 不接受参数，模板固定为同目录 `ros_elf_launch.service`，输出到标准输出；不安装或启动服务。
 编号 `1～202` 的映射不变，仍只接受最多三位数字的设备编号，无编号或超长时退出；编号 `0`（含 `000`）映射到232。
@@ -39,7 +39,7 @@ bash /path/to/script/generate_ros_config.sh > /tmp/ros_elf_launch.service
 
 usr/test 内部通过
 `BXI_AUTOSTART_MODE=prepare/start` 分别在构建前安装 unit、构建后启动服务。
-两个入口均使用系统 sudo 验证。默认下载 GitHub 的 test_half 分支；部署本地修改时，设置 BXI_SOURCE_ARCHIVE 为本次半身源码包的绝对路径（tar.gz 内含一个项目顶层目录），也可用 BXI_SOURCE_URL 指定自己的发布地址。两个入口会在变更系统前验证半身 Mod。工程、规则和服务会被替换，入口保留 5 秒取消窗口。
+两个入口均使用系统 sudo 验证。默认下载 GitHub 的 `dual_arms_14dof` 分支；部署本地修改时，设置 BXI_SOURCE_ARCHIVE 为本次双臂源码包的绝对路径（tar.gz 内含一个项目顶层目录），也可用 BXI_SOURCE_URL 指定自己的发布地址。两个入口会在变更系统前验证半身 Mod。工程、规则和服务会被替换，入口保留 5 秒取消窗口。
 旧工程归档到 `/home/bxi/bxi_archive/`，下载暂存到 `/home/bxi/.cache/bxi-build/deploy/`。
 
 AMD64、ARM64 和测试分支发布 CI 将两个入口覆盖上传到下载站的

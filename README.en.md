@@ -1,8 +1,10 @@
 # bxi_rl_controller_ros2_example
 
+Branch `dual_arms_14dof` was previously named `dual_arms`. The old remote branch name is retained for compatibility; new deployments use `dual_arms_14dof`.
+
 [Chinese](./README.md)
 
-## Available Joints on `dual_arms`
+## Available Joints on `dual_arms_14dof`
 
 This branch targets the ELF3 dual-arm configuration. Hardware uses **14 actuated joints: 7 in the left arm and 7 in the right arm**. The hardware launch requires a final motor-disable mask of `0x60007FFF`, enabling original motor indices **15–28 (zero-based)**. The waist, legs and head are disabled.
 
@@ -174,7 +176,7 @@ This starts the robot hardware and the control policy.
 ### Tips for Running a Control Program
 
 1. Control commands in the topic must be sent in the specified joint order. See the examples in `src/bxi_example_py_elf3` for the joint order.
-2. Both the simulation environment and the hardware robot have out-of-control protection. The protection is triggered if control commands are lost for more than 100 ms. Once triggered, the motors are disabled, and the system must be reinitialized before use.
+2. The hardware controller measures IMU receive gaps with a monotonic clock. By default, one second without valid IMU data latches the IMU protection state; receiving data again does not automatically clear it. ROS message timestamps continue to use system time. Timestamp diagnostics, joint-feedback checks and the hardware driver command watchdog are separate mechanisms with their own thresholds.
 3. The default remote controller device is `/dev/input/jsBattleDragon`. If the udev rule is not configured yet, or you only want to use the currently detected joystick device during debugging, temporarily change the configured device path to `/dev/input/js0`.
 
 ### Startup Process
