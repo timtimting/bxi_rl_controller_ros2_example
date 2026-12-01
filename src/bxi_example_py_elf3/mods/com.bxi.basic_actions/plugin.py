@@ -10,11 +10,14 @@ from bxi_example_py_elf3.framework.mod_api import (
     ModLoadContext,
     ResourceKey,
     ResourceLoadContext,
+    StateBuildContext,
 )
 
 from .amp_run_state import AmpRunState
 from .applause_state import ApplauseState, PlaybackClip, load_clip
 from .dance_state import DanceState
+from .dance_repeat_session import DanceRepeatSession
+from .repeated_dance_state import RepeatedDanceState
 from .hello_state import HelloState
 from .initial_pos_state import InitialPosState
 from .imu_protection_state import ImuProtectionState
@@ -160,11 +163,26 @@ def create_mod(context: ModLoadContext) -> ModDefinition:
     recover_policy = context.resource(RECOVER_POLICY)
     recover_face_policy = context.resource(RECOVER_FACE_POLICY)
     applause_clip = context.resource(APPLAUSE_CLIP)
+    dance_repeat_session = DanceRepeatSession()
+
+    def repeated_dance(state: StateBuildContext, default_count: int) -> RepeatedDanceState:
+        repeat_count = state.int_param("repeat_count", default_count)
+        if repeat_count < 0:
+            raise ValueError(f"state '{state.name}' repeat_count must be >= 0 (0 means unlimited)")
+        return RepeatedDanceState(
+            state.name, state.state_id, dance_policy, normal_policy,
+            dance_repeat_session,
+            start_frame=state.int_param("start_frame", 100),
+            repetitions=repeat_count if repeat_count else None,
+            interval_sec=state.float_param("interval_sec", 2.0),
+            return_blend_sec=state.float_param("return_blend_sec", 0.5),
+        )
 
     return ModDefinition(
         state_factories={
             "normal": lambda state: NormalState(
-                state.name, state.state_id, normal_policy
+                state.name, state.state_id, normal_policy,
+                repeat_session=dance_repeat_session,
             ),
             "zero_torque": lambda state: ZeroTorqueState(
                 state.name, state.state_id
@@ -187,6 +205,8 @@ def create_mod(context: ModLoadContext) -> ModDefinition:
                 dance_policy,
                 start_frame=state.int_param("start_frame", 100),
             ),
+            "dance_five": lambda state: repeated_dance(state, default_count=5),
+            "dance_forever": lambda state: repeated_dance(state, default_count=0),
             "recover": lambda state: RecoverState(
                 state.name,
                 state.state_id,

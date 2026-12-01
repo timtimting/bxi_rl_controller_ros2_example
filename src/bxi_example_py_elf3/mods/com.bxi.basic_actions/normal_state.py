@@ -18,6 +18,8 @@ from bxi_example_py_elf3.framework.mod_api.transition import (
     RunningFrameProvider,
 )
 
+from .dance_repeat_session import DanceRepeatSession
+
 if TYPE_CHECKING:
     from bxi_example_py_elf3.framework.mod_api import RobotControlContext
 
@@ -32,9 +34,12 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         name: str,
         state_id: int,
         policy: ResourceHandle[HumanoidGaitPolicyLiteIsaaclab],
+        *,
+        repeat_session: DanceRepeatSession | None = None,
     ) -> None:
         super().__init__(name, state_id, resources=(policy,))
         self._policy = policy
+        self._repeat_session = repeat_session
         self._navigation_control = False
         self._navigation_command = np.zeros(3, dtype=np.float32)
         self._navigation_command_lock = Lock()
@@ -60,6 +65,20 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
 
     def on_enter(self, ctx: RobotControlContext) -> None:
         self._navigation_control = False
+        if self._repeat_session is not None and self._repeat_session.start_settling():
+            self.logger.info(
+                f"已进入 normal，零速度稳定 {self._repeat_session.settle_sec:g} 秒后继续舞蹈"
+            )
+
+    def on_exit(self, ctx: RobotControlContext) -> None:
+        if self._repeat_session is not None:
+            self._repeat_session.normal_exit()
+
+    def on_prepare_cancel(
+        self, ctx: RobotControlContext, from_state: StateBehavior[RobotControlContext]
+    ) -> None:
+        if self._repeat_session is not None:
+            self._repeat_session.cancel()
 
     def _cmd_vel_callback(self, msg: Twist) -> None:
         command = (msg.linear.x, msg.linear.y, msg.angular.z)
@@ -77,6 +96,9 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         self._invalid_cmd_vel_warned = False
 
     def get_cmd_vel(self, ctx: RobotControlContext) -> np.ndarray:
+        if self._repeat_session is not None and self._repeat_session.hold_zero_velocity:
+            self._cmd_vel_buffer.fill(0.0)
+            return self._publish_cmd_vel(ctx, self._cmd_vel_buffer)
         if not self._navigation_control:
             return super().get_cmd_vel(ctx)
 
@@ -94,9 +116,16 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         ctx: RobotControlContext,
         from_state: StateBehavior[RobotControlContext],
     ) -> None:
-        ctx.preheat_model(
-            self._policy.get(), command=self.get_cmd_vel(ctx)
-        )
+        if self._repeat_session is not None:
+            self._repeat_session.normal_prepare(from_state.name)
+        try:
+            ctx.preheat_model(
+                self._policy.get(), command=self.get_cmd_vel(ctx)
+            )
+        except Exception:
+            if self._repeat_session is not None:
+                self._repeat_session.cancel()
+            raise
 
     def get_entry_frame(self, ctx: RobotControlContext) -> MotorFrame:
         policy = self._policy.get()
@@ -116,11 +145,29 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
         if ctx.is_orientation_unsafe(ctx.current_quat_xyzw):
+            if self._repeat_session is not None:
+                self._repeat_session.cancel()
             ctx.request_state("com.bxi.basic_actions/zero_torque", trigger="safety")
             return
         self._apply_frame(ctx, self.sample_running_frame(ctx, dt, advance=True))
+        session = self._repeat_session
+        if session is not None and session.prepare_repeat():
+            if not ctx.request_state(
+                session.target_state,
+                trigger="dance_repeat_settled",
+                transition="soft_switch",
+            ):
+                session.cancel()
+                self.logger.error("循环舞蹈无法再次进入，保持 normal 并取消循环")
 
     def on_action(self, ctx: RobotControlContext, action_name: str) -> bool:
+        if action_name == "cancel_dance_repeat":
+            if self._repeat_session is not None:
+                self._repeat_session.cancel()
+            # A self request cancels an in-flight or queued automatic restart.
+            ctx.request_state(self.name, trigger="manual_normal")
+            self.logger.info("保持 normal，已取消后续循环舞蹈")
+            return True
         if action_name != "toggle_navigation_control":
             return False
         self._navigation_control = not self._navigation_control

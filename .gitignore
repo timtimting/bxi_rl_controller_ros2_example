@@ -44,6 +44,7 @@ htmlcov/
 !/src/bxi_example_py_elf3/test/test_imu_diagnostics.py
 !/src/bxi_example_py_elf3/test/test_control_efficiency.py
 !/src/bxi_example_py_elf3/test/test_joint_io.py
+!/src/bxi_example_py_elf3/test/test_dance_repeat.py
 
 # Local editor, agent and documentation workspaces
 /.vscode/

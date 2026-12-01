@@ -35,6 +35,12 @@ events:
   dance:
     slot: btn_5
     value: 1
+  dance_five:
+    slot: btn_10
+    value: 16
+  dance_forever:
+    slot: btn_10
+    value: 20
   recover:
     slot: btn_6
     value: 1
@@ -128,6 +134,32 @@ states:
       confirm_message: 请确保机器人周围1米范围内没有障碍物
     params:
       start_frame: 100
+  dance_five:
+    manifest:
+      label: 定次循环跳舞
+      priority: 949
+      group: Advanced
+      icon: repeat
+      confirm: true
+      confirm_message: 按本状态params中的次数和间隔循环跳舞；RB+X可随时退出
+    params:
+      start_frame: 100
+      repeat_count: 5       # 完整播放总次数，包含第一次；0表示无限循环
+      interval_sec: 2.0     # 真正进入normal后的零速度稳定时间，不含过渡（秒）
+      return_blend_sec: 0.5 # 每轮结束或手动退出时回normal的过渡时间（秒）
+  dance_forever:
+    manifest:
+      label: 持续跳舞
+      priority: 948
+      group: Advanced
+      icon: repeat
+      confirm: true
+      confirm_message: 按本状态params中的次数和间隔循环跳舞；RB+X可随时退出
+    params:
+      start_frame: 100
+      repeat_count: 0       # 0表示无限循环，也可改成正整数限制总次数
+      interval_sec: 2.0     # 真正进入normal后的零速度稳定时间，不含过渡（秒）
+      return_blend_sec: 0.5 # 每轮结束或手动退出时回normal的过渡时间（秒）
   recover:
     manifest:
       label: 起身
@@ -178,6 +210,28 @@ states:
       confirm_message: 请确保机器人前方3米范围内没有障碍物
 
 routes:
+  - from: normal
+    event: dance_five
+    to: dance_five
+    transition: soft_switch
+  - from: normal
+    event: dance_forever
+    to: dance_forever
+    transition: soft_switch
+  - from: dance_five
+    event: zero_torque
+    to: zero_torque
+  - from: dance_forever
+    event: zero_torque
+    to: zero_torque
+  - from: dance_five
+    event: pd_brake
+    to: pd_brake
+    transition: first_frame_switch
+  - from: dance_forever
+    event: pd_brake
+    to: pd_brake
+    transition: first_frame_switch
   - from: pd_brake
     event: normal
     to: normal
@@ -286,6 +340,34 @@ routes:
     transition: soft_switch
 
 actions:
+  # Also cancel a pending automatic restart while the current state is normal.
+  - from: normal
+    event: normal
+    action: cancel_dance_repeat
+    manifest:
+      label: 保持normal并取消循环舞蹈
+  - from: dance_five
+    event: normal
+    action: cancel_dance_repeat
+    manifest:
+      label: 停止循环舞蹈并回到normal
+  - from: dance_forever
+    event: normal
+    action: cancel_dance_repeat
+    manifest:
+      label: 停止循环舞蹈并回到normal
+  - from: dance_five
+    event: toggle_pause
+    action: toggle_pause
+    manifest:
+      label: 暂停/继续
+      ui: pause
+  - from: dance_forever
+    event: toggle_pause
+    action: toggle_pause
+    manifest:
+      label: 暂停/继续
+      ui: pause
   - from: normal
     event: navigation_control
     action: toggle_navigation_control

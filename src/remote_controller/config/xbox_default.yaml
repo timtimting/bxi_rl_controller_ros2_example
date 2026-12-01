@@ -561,7 +561,7 @@ outputs:
         - released: shoulder.right_event
         - released: trigger.right_event
 
-    # LB+LT+B
+    # LB+LT+B：跳舞5次，每轮在 normal 稳定2秒；RB+X退出。
     - output: btn_10=16
       when:
         - shoulder.left_event
@@ -597,7 +597,7 @@ outputs:
         - released: shoulder.right_event
         - released: trigger.left_event
 
-    # LB+RT+B
+    # LB+RT+B：持续跳舞，每轮在 normal 稳定2秒；RB+X退出。
     - output: btn_10=20
       when:
         - shoulder.left_event
